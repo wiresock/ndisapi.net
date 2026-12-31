@@ -820,10 +820,6 @@ public unsafe class NdisApi : IDisposable
 	/// <exception cref="ArgumentException">The length is larger than the structure, use <see cref="CreatePacketOidData" /> instead.</exception>
 	public bool NdisrdRequest(ref Native.NdisApi.PACKET_OID_DATA packetOidData, bool set)
 	{
-		// The native side reads and writes this many bytes.
-		if (packetOidData.Length > Native.NdisApi.PACKET_OID_DATA.DataCapacity)
-			throw new ArgumentException($"The length can't be larger than {Native.NdisApi.PACKET_OID_DATA.DataCapacity} bytes, use {nameof(CreatePacketOidData)} and pass the pointer instead.", nameof(packetOidData));
-
 		return Native.NdisApi.NdisrdRequest(Handle, ref packetOidData, set);
 	}
 
@@ -1504,7 +1500,9 @@ public unsafe class NdisApi : IDisposable
 		if (data == null)
 			throw new ArgumentNullException(nameof(data));
 
-		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.PACKET_OID_DATA.SizeOfHeader + data.Length);
+		// Allocate at least the whole structure, so it can be copied by value and reused for up to its capacity.
+		int size = Math.Max(sizeof(Native.NdisApi.PACKET_OID_DATA), Native.NdisApi.PACKET_OID_DATA.SizeOfHeader + data.Length);
+		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(size);
 
 		var packetOidData = (Native.NdisApi.PACKET_OID_DATA*)pinnedPtr;
 		packetOidData->Oid = oid;
