@@ -36,8 +36,10 @@ public unsafe class NdisApi : IDisposable
 	private readonly Native.NdisApi.ETH_M_REQUEST* _ethPacketsToMstcp;
 	private readonly object _lock = new();
 	private readonly PinnedManagedArrayAllocator<byte> _pinnedManagedArrayAllocator;
+	private readonly List<IntPtr> _retiredFastIOSections = new();
 	private Native.NdisApi.FAST_IO_SECTION* _fastIOSection;
 	private int _fastIOSectionNumberOfPackets;
+	private bool _isDisposed;
 	private Native.NdisApi.FAST_IO_SECTION*[] _secondaryFastIOSections;
 
 	/// <summary>
@@ -79,17 +81,21 @@ public unsafe class NdisApi : IDisposable
 	/// <inheritdoc />
 	public virtual void Dispose()
 	{
+		if (_isDisposed)
+			return;
+
+		_isDisposed = true;
+
+		// The driver writes to the fast i/o sections until the handle is closed, so close it before freeing any memory.
 		Handle.Dispose();
 		_pinnedManagedArrayAllocator.Dispose();
 
-		if (_fastIOSection != null)
-			Marshal.FreeHGlobal((IntPtr)_fastIOSection);
+		RetireFastIOSections();
 
-		if (_secondaryFastIOSections != null)
-		{
-			foreach (Native.NdisApi.FAST_IO_SECTION* secondaryFastIOSection in _secondaryFastIOSections)
-				Marshal.FreeHGlobal((IntPtr)secondaryFastIOSection);
-		}
+		foreach (IntPtr retiredFastIOSection in _retiredFastIOSections)
+			Marshal.FreeHGlobal(retiredFastIOSection);
+
+		_retiredFastIOSections.Clear();
     }
 
     /// <summary>
@@ -140,12 +146,18 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Reopens the filter driver.
 	/// </summary>
+	/// <remarks>
+	/// Fast i/o sections belong to the closed handle and are no longer updated by the driver, call <see cref="InitializeFastIo(int, out Native.NdisApi.FAST_IO_SECTION*, out Native.NdisApi.FAST_IO_SECTION*)" /> again
+	/// to get new ones. The memory of the previous sections stays valid until this instance is disposed.
+	/// </remarks>
 	public void Reopen()
 	{
 		if (_driverNameBytes == null || _driverNameBytes.Length == 0)
 			throw new Exception("Missing driver name.");
 
 		Close();
+		RetireFastIOSections();
+
 		Handle = Native.NdisApi.OpenFilterDriver(_driverNameBytes);
 	}
 
@@ -617,9 +629,9 @@ public unsafe class NdisApi : IDisposable
 
 		if (mstcpBufferCount > 0)
 		{
-			uint previousPacketsSuccess = packetsSuccess;
-			success = SendPacketsToMstcpUnsorted(mstcpBuffers, mstcpBufferCount, ref packetsSuccess) & success;
-			packetsSuccess += previousPacketsSuccess;
+			uint mstcpPacketsSuccess = 0u;
+			success = SendPacketsToMstcpUnsorted(mstcpBuffers, mstcpBufferCount, ref mstcpPacketsSuccess) & success;
+			packetsSuccess += mstcpPacketsSuccess;
 		}
 
 		pdwPacketsSuccess = packetsSuccess;
@@ -638,55 +650,65 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPackets(Native.NdisApi.ETH_M_REQUEST* ethMRequest, Native.NdisApi.NDISRD_ETH_Packet[] packets = null)
 	{
+		Span<Native.NdisApi.NDISRD_ETH_Packet> packetsToSend = packets == null
+			? ethMRequest->EthPackets.Slice(0, (int)ethMRequest->dwPacketsSuccess)
+			: packets.AsSpan();
+
 		lock (_lock)
 		{
-			_ethPacketsToAdapter->dwPacketsSuccess = 0;
-			_ethPacketsToMstcp->dwPacketsSuccess = 0;
-			_ethPacketsToAdapter->dwPacketsNumber = EthMRequestPacketSize;
-			_ethPacketsToMstcp->dwPacketsNumber = EthMRequestPacketSize;
-			_ethPacketsToAdapter->hAdapterHandle = ethMRequest->hAdapterHandle;
-			_ethPacketsToMstcp->hAdapterHandle = ethMRequest->hAdapterHandle;
-
-			Span<Native.NdisApi.NDISRD_ETH_Packet> packetsAsSpan;
-			int packetsLength;
-
-			if (packets == null)
-			{
-				packetsAsSpan = ethMRequest->EthPackets;
-				packetsLength = (int) ethMRequest->dwPacketsSuccess;
-			}
-			else
-			{
-				packetsAsSpan = packets.AsSpan();
-				packetsLength = packets.Length;
-			}
-
-			Span<Native.NdisApi.NDISRD_ETH_Packet> adapterPackets = _ethPacketsToAdapter->EthPackets;
-			Span<Native.NdisApi.NDISRD_ETH_Packet> mstcpPackets = _ethPacketsToMstcp->EthPackets;
-
-			for (int i = 0; i < packetsLength; i++)
-			{
-				IntPtr buffer = packetsAsSpan[i].Buffer;
-
-				if (((Native.NdisApi.INTERMEDIATE_BUFFER*)buffer)->m_dwDeviceFlags == Native.NdisApi.PACKET_FLAG.PACKET_FLAG_ON_SEND)
-					adapterPackets[(int)_ethPacketsToAdapter->dwPacketsSuccess++].Buffer = buffer;
-				else
-					mstcpPackets[(int)_ethPacketsToMstcp->dwPacketsSuccess++].Buffer = buffer;
-			}
-
-			_ethPacketsToAdapter->dwPacketsNumber = _ethPacketsToAdapter->dwPacketsSuccess;
-			_ethPacketsToMstcp->dwPacketsNumber = _ethPacketsToMstcp->dwPacketsSuccess;
-
 			bool success = true;
 
-			if (_ethPacketsToMstcp->dwPacketsNumber > 0)
-				success = SendPacketsToMstcp(_ethPacketsToMstcp);
-
-			if (_ethPacketsToAdapter->dwPacketsNumber > 0)
-				success = SendPacketsToAdapter(_ethPacketsToAdapter) && success;
+			for (int i = 0; i < packetsToSend.Length; i += EthMRequestPacketSize)
+			{
+				int count = Math.Min(EthMRequestPacketSize, packetsToSend.Length - i);
+				success = SendPackets(ethMRequest->hAdapterHandle, packetsToSend.Slice(i, count)) && success;
+			}
 
 			return success;
 		}
+	}
+
+	/// <summary>
+	/// Sends up to <see cref="EthMRequestPacketSize" /> packets to MSTCP or adapter.
+	/// </summary>
+	/// <param name="adapterHandle">The adapter handle.</param>
+	/// <param name="packets">The packets.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	private bool SendPackets(IntPtr adapterHandle, Span<Native.NdisApi.NDISRD_ETH_Packet> packets)
+	{
+		_ethPacketsToAdapter->hAdapterHandle = adapterHandle;
+		_ethPacketsToMstcp->hAdapterHandle = adapterHandle;
+		_ethPacketsToAdapter->dwPacketsNumber = EthMRequestPacketSize;
+		_ethPacketsToMstcp->dwPacketsNumber = EthMRequestPacketSize;
+
+		Span<Native.NdisApi.NDISRD_ETH_Packet> adapterPackets = _ethPacketsToAdapter->EthPackets;
+		Span<Native.NdisApi.NDISRD_ETH_Packet> mstcpPackets = _ethPacketsToMstcp->EthPackets;
+
+		uint adapterPacketCount = 0u;
+		uint mstcpPacketCount = 0u;
+
+		for (int i = 0; i < packets.Length; i++)
+		{
+			IntPtr buffer = packets[i].Buffer;
+
+			if (((Native.NdisApi.INTERMEDIATE_BUFFER*)buffer)->m_dwDeviceFlags == Native.NdisApi.PACKET_FLAG.PACKET_FLAG_ON_SEND)
+				adapterPackets[(int)adapterPacketCount++].Buffer = buffer;
+			else
+				mstcpPackets[(int)mstcpPacketCount++].Buffer = buffer;
+		}
+
+		_ethPacketsToAdapter->dwPacketsNumber = _ethPacketsToAdapter->dwPacketsSuccess = adapterPacketCount;
+		_ethPacketsToMstcp->dwPacketsNumber = _ethPacketsToMstcp->dwPacketsSuccess = mstcpPacketCount;
+
+		bool success = true;
+
+		if (mstcpPacketCount > 0)
+			success = SendPacketsToMstcp(_ethPacketsToMstcp);
+
+		if (adapterPacketCount > 0)
+			success = SendPacketsToAdapter(_ethPacketsToAdapter) && success;
+
+		return success;
 	}
 
 	/// <summary>
@@ -825,10 +847,13 @@ public unsafe class NdisApi : IDisposable
 				}
 				else
 				{
-					for (int j = 0; j < i; j++)
-						Marshal.FreeHGlobal((IntPtr)secondaryFastIOSections[j]);
+					Marshal.FreeHGlobal(secondaryFastIOSectionPointer);
 
-					Marshal.FreeHGlobal(fastIOSectionPointer);
+					// The driver can't unregister sections and keeps writing to these until the handle is closed, so these can't be freed yet.
+					_retiredFastIOSections.Add(fastIOSectionPointer);
+
+					for (int j = 0; j < i; j++)
+						_retiredFastIOSections.Add((IntPtr)secondaryFastIOSections[j]);
 
 					fastIOSection = null;
 					secondaryFastIOSections = null;
@@ -847,6 +872,24 @@ public unsafe class NdisApi : IDisposable
 		fastIOSection = null;
 		secondaryFastIOSections = null;
 		return false;
+	}
+
+	/// <summary>
+	/// Detaches the current fast i/o sections, their memory is freed by <see cref="Dispose" />.
+	/// </summary>
+	private void RetireFastIOSections()
+	{
+		if (_fastIOSection == null)
+			return;
+
+		_retiredFastIOSections.Add((IntPtr)_fastIOSection);
+
+		foreach (Native.NdisApi.FAST_IO_SECTION* secondaryFastIOSection in _secondaryFastIOSections)
+			_retiredFastIOSections.Add((IntPtr)secondaryFastIOSection);
+
+		_fastIOSection = null;
+		_fastIOSectionNumberOfPackets = 0;
+		_secondaryFastIOSections = null;
 	}
 
 	/// <summary>
@@ -873,36 +916,140 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
-	/// Sets the packet filter table.
+	/// Sets the packet filter table from a table with a single filter.
 	/// </summary>
 	/// <param name="filterTable">The filter table.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ArgumentException">The table has more than one filter, only the first is part of a <see cref="Native.NdisApi.STATIC_FILTER_TABLE" /> passed by value.</exception>
 	public bool SetPacketFilterTable(Native.NdisApi.STATIC_FILTER_TABLE filterTable)
 	{
+		if (filterTable.m_TableSize > 1)
+			throw new ArgumentException("A filter table passed by value only contains its first filter, pass a pointer to the table or an array of filters instead.", nameof(filterTable));
+
 		return Native.NdisApi.SetPacketFilterTable(Handle, &filterTable);
 	}
 
 	/// <summary>
-	/// Gets the packet filter table.
+	/// Sets the packet filter table.
+	/// </summary>
+	/// <param name="filterTable">The filter table, see <see cref="CreateStaticFilterTable" />.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool SetPacketFilterTable(Native.NdisApi.STATIC_FILTER_TABLE* filterTable)
+	{
+		return Native.NdisApi.SetPacketFilterTable(Handle, filterTable);
+	}
+
+	/// <summary>
+	/// Sets the packet filter table to the specified <see cref="filters" />.
+	/// </summary>
+	/// <param name="filters">The filters, use <see cref="ResetPacketFilterTable" /> to remove all filters.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool SetPacketFilterTable(Native.NdisApi.STATIC_FILTER[] filters)
+	{
+		if (filters == null)
+			throw new ArgumentNullException(nameof(filters));
+
+		Native.NdisApi.STATIC_FILTER_TABLE* filterTable = CreateStaticFilterTable((uint)filters.Length);
+
+		try
+		{
+			filters.AsSpan().CopyTo(filterTable->StaticFilters);
+			return Native.NdisApi.SetPacketFilterTable(Handle, filterTable);
+		}
+		finally
+		{
+			DisposeObject(filterTable);
+		}
+	}
+
+	/// <summary>
+	/// Gets the packet filter table if it has at most one filter.
 	/// </summary>
 	/// <param name="staticFilterTable">The resulting filter table.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="InvalidOperationException">The table has more than one filter, use <see cref="GetPacketFilters" /> instead.</exception>
 	public bool GetPacketFilterTable(out Native.NdisApi.STATIC_FILTER_TABLE staticFilterTable)
 	{
-		int tableSize = GetPacketFilterTableSize();
-		if (tableSize == -1)
+		return GetSinglePacketFilterTable(false, out staticFilterTable);
+	}
+
+	/// <summary>
+	/// Gets the filters of the packet filter table.
+	/// </summary>
+	/// <param name="filters">The resulting filters, empty if there are none.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool GetPacketFilters(out Native.NdisApi.STATIC_FILTER[] filters)
+	{
+		return GetPacketFilters(GetPacketFilterTableSize(), false, out filters);
+	}
+
+	/// <summary>
+	/// Gets the filters of the packet filter table and resets their stats.
+	/// </summary>
+	/// <param name="filters">The resulting filters, empty if there are none.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool GetPacketFiltersResetStats(out Native.NdisApi.STATIC_FILTER[] filters)
+	{
+		return GetPacketFilters(GetPacketFilterTableSize(), true, out filters);
+	}
+
+	/// <summary>
+	/// Gets the filters of the packet filter table.
+	/// </summary>
+	/// <param name="tableSize">The size of the table, <c>-1</c> if unknown.</param>
+	/// <param name="resetStats">If set to <c>true</c>, resets the stats.</param>
+	/// <param name="filters">The resulting filters.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	private bool GetPacketFilters(int tableSize, bool resetStats, out Native.NdisApi.STATIC_FILTER[] filters)
+	{
+		filters = Array.Empty<Native.NdisApi.STATIC_FILTER>();
+
+		if (tableSize <= 0)
+			return tableSize == 0;
+
+		Native.NdisApi.STATIC_FILTER_TABLE* filterTable = CreateStaticFilterTable((uint)tableSize);
+
+		try
 		{
-			staticFilterTable = default;
+			bool success = resetStats
+				? Native.NdisApi.GetPacketFilterTableResetStats(Handle, filterTable)
+				: Native.NdisApi.GetPacketFilterTable(Handle, filterTable);
+
+			if (success)
+				filters = filterTable->StaticFilters.ToArray();
+
+			return success;
+		}
+		finally
+		{
+			DisposeObject(filterTable);
+		}
+	}
+
+	/// <summary>
+	/// Gets the packet filter table by value, which only has room for a single filter.
+	/// </summary>
+	/// <param name="resetStats">If set to <c>true</c>, resets the stats.</param>
+	/// <param name="staticFilterTable">The resulting filter table.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	private bool GetSinglePacketFilterTable(bool resetStats, out Native.NdisApi.STATIC_FILTER_TABLE staticFilterTable)
+	{
+		staticFilterTable = default;
+
+		int tableSize = GetPacketFilterTableSize();
+		if (tableSize > 1)
+			throw new InvalidOperationException($"The filter table has {tableSize} filters and only a single one can be returned by value, use {nameof(GetPacketFilters)} or {nameof(GetPacketFiltersResetStats)} instead.");
+
+		if (!GetPacketFilters(tableSize, resetStats, out Native.NdisApi.STATIC_FILTER[] filters))
 			return false;
+
+		if (filters.Length > 0)
+		{
+			staticFilterTable.m_TableSize = 1;
+			staticFilterTable.m_StaticFilters = filters[0];
 		}
 
-		Native.NdisApi.STATIC_FILTER_TABLE* newStaticFilterTable = CreateStaticFilterTable((uint)tableSize);
-		bool success = Native.NdisApi.GetPacketFilterTable(Handle, newStaticFilterTable);
-
-		staticFilterTable = *newStaticFilterTable;
-		DisposeObject(newStaticFilterTable);
-
-		return success;
+		return true;
 	}
 
 	/// <summary>
@@ -941,26 +1088,14 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
-	/// Gets the packet filter table reset stats.
+	/// Gets the packet filter table if it has at most one filter and resets its stats.
 	/// </summary>
 	/// <param name="staticFilterTable">The resulting filter table.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="InvalidOperationException">The table has more than one filter, use <see cref="GetPacketFiltersResetStats" /> instead.</exception>
 	public bool GetPacketFilterTableResetStats(out Native.NdisApi.STATIC_FILTER_TABLE staticFilterTable)
 	{
-		int tableSize = GetPacketFilterTableSize();
-		if (tableSize == -1)
-		{
-			staticFilterTable = default;
-			return false;
-		}
-
-		Native.NdisApi.STATIC_FILTER_TABLE* staticFilterTableTemp = CreateStaticFilterTable((uint)tableSize);
-		bool success = Native.NdisApi.GetPacketFilterTableResetStats(Handle, staticFilterTableTemp);
-
-		staticFilterTable = *staticFilterTableTemp;
-		DisposeObject(staticFilterTableTemp);
-
-		return success;
+		return GetSinglePacketFilterTable(true, out staticFilterTable);
 	}
 
 	/// <summary>
@@ -1228,9 +1363,10 @@ public unsafe class NdisApi : IDisposable
 	{
 		request->hAdapterHandle = IntPtr.Zero;
 		request->dwPacketsSuccess = 0;
-		request->dwPacketsNumber = 0;
 
-		Kernel32.RtlZeroMemory((IntPtr)request + (int)Native.NdisApi.ETH_M_REQUEST.EthPacketOffset, (int)(IntermediateBufferSize * request->dwPacketsNumber));
+		// Keep the number of packets and their buffer pointers, as the request can't be used or disposed without these.
+		foreach (Native.NdisApi.NDISRD_ETH_Packet packet in request->EthPackets)
+			Kernel32.RtlZeroMemory(packet.Buffer, IntermediateBufferSize);
 	}
 
 	/// <summary>

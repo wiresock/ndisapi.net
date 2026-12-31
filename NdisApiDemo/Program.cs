@@ -52,12 +52,12 @@ public class Program
 					Console.WriteLine($"Added {networkAdapter.FriendlyName} - {networkAdapter.Handle}.");
 
 					waitHandlesCollection.Add(resetEvent);
+					continue;
 				}
 			}
-			else
-			{
-				networkAdapters.RemoveAt(i--);
-			}
+
+			// Keep the adapters aligned with the wait handles.
+			networkAdapters.RemoveAt(i--);
 		}
 
 		AutoResetEvent[] waitHandlesAutoResetEvents = waitHandlesCollection.Cast<AutoResetEvent>().ToArray();

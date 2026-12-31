@@ -22,8 +22,8 @@ internal sealed class PinnedManagedArrayAllocator<T> : IDisposable where T : str
     private readonly object _lock = new();
 
     private bool _isDisposed;
-    private Dictionary<IntPtr, T[]> _ptrToArrays;
-    private Dictionary<IntPtr, GCHandle> _ptrToGcHandles;
+    private readonly Dictionary<IntPtr, T[]> _ptrToArrays;
+    private readonly Dictionary<IntPtr, GCHandle> _ptrToGcHandles;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PinnedManagedArrayAllocator{T}" /> class.
@@ -41,17 +41,19 @@ internal sealed class PinnedManagedArrayAllocator<T> : IDisposable where T : str
     /// <returns><see cref="IntPtr" />.</returns>
     public IntPtr AllocateArray(int length)
     {
-#if NETCOREAPP
-		T[] array = GC.AllocateUninitializedArray<T>(length);
-#else
-        var array = new T[length];
-#endif
+        IntPtr ptr;
 
-        var gcHandle = GCHandle.Alloc(array, GCHandleType.Pinned);
-        IntPtr ptr = gcHandle.AddrOfPinnedObject();
+        // The arrays back native structures with flags, counts and pointers, so these must not contain stale data.
+        var array = new T[length];
 
         lock (_lock)
         {
+            if (_isDisposed)
+                throw new ObjectDisposedException(nameof(PinnedManagedArrayAllocator<T>));
+
+            var gcHandle = GCHandle.Alloc(array, GCHandleType.Pinned);
+            ptr = gcHandle.AddrOfPinnedObject();
+
             _ptrToArrays.Add(ptr, array);
             _ptrToGcHandles.Add(ptr, gcHandle);
         }
@@ -103,14 +105,11 @@ internal sealed class PinnedManagedArrayAllocator<T> : IDisposable where T : str
 
             _isDisposed = true;
 
-            if (_ptrToGcHandles != null)
-            {
-                foreach (KeyValuePair<IntPtr, GCHandle> ptrToGcHandle in _ptrToGcHandles)
-                    ptrToGcHandle.Value.Free();
+            foreach (KeyValuePair<IntPtr, GCHandle> ptrToGcHandle in _ptrToGcHandles)
+                ptrToGcHandle.Value.Free();
 
-                _ptrToGcHandles = null;
-                _ptrToArrays = null;
-            }
+            _ptrToGcHandles.Clear();
+            _ptrToArrays.Clear();
         }
     }
 }
