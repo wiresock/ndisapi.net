@@ -28,6 +28,10 @@ internal static class Kernel32
 	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 	public static extern void RtlMoveMemory(IntPtr dest, IntPtr src, uint count);
 
+	[DllImport(DllName, ExactSpelling = true, SetLastError = true)]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	public static extern void SetLastError(int error);
+
 	[DllImport(DllName, ExactSpelling = true)]
 	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 	public static extern bool IsWow64Process2(IntPtr hProcess, out ushort pProcessMachine, out ushort pNativeMachine);

@@ -40,6 +40,9 @@ std::vector<void*> to_adapter, to_mstcp;
 std::vector<void*> sections;
 int largest_batch = 0;
 int failing_section = -1;
+int open_handles = 0;
+int sends = 0;
+int failing_send = -1;
 bool freed_registered_section = false;
 const char ansi_name[] = "Ethernet \xE4";
 
@@ -62,12 +65,20 @@ BOOL register_section(void* section, DWORD size)
     return TRUE;
 }
 
+BOOL send_result()
+{
+    if (sends++ != failing_send)
+        return TRUE;
+    SetLastError(ERROR_NOT_READY);
+    return FALSE;
+}
+
 BOOL send(std::vector<void*>& target, const ETH_M_REQUEST* request)
 {
     if (static_cast<int>(request->number) > largest_batch)
         largest_batch = static_cast<int>(request->number);
     target.insert(target.end(), request->packets, request->packets + request->number);
-    return TRUE;
+    return send_result();
 }
 }
 
@@ -82,6 +93,9 @@ EXPORT(void) TestReset()
     sections.clear();
     largest_batch = 0;
     failing_section = -1;
+    open_handles = 0;
+    sends = 0;
+    failing_send = -1;
     freed_registered_section = false;
 }
 
@@ -106,10 +120,19 @@ EXPORT(int) TestSections() { return static_cast<int>(sections.size()); }
 EXPORT(void) TestFailSection(int index) { failing_section = index; }
 EXPORT(BOOL) TestFreedRegisteredSection() { return freed_registered_section; }
 
-EXPORT(HANDLE) OpenFilterDriver(const void*) { return reinterpret_cast<HANDLE>(0x1234); }
+EXPORT(void) TestFailSend(int index) { failing_send = index; }
+EXPORT(int) TestOpenHandles() { return open_handles; }
+EXPORT(BOOL) TestIsAllocated(void* memory) { return HeapValidate(GetProcessHeap(), 0, memory); }
+
+EXPORT(HANDLE) OpenFilterDriver(const void*)
+{
+    ++open_handles;
+    return reinterpret_cast<HANDLE>(0x1234);
+}
 
 EXPORT(void) CloseFilterDriver(HANDLE)
 {
+    --open_handles;
     // The driver writes to the registered sections up to this point.
     for (size_t i = 0; i < sections.size(); ++i)
         if (!HeapValidate(GetProcessHeap(), 0, sections[i]))
@@ -195,7 +218,7 @@ EXPORT(BOOL) SendPacketsToMstcp(HANDLE, const ETH_M_REQUEST* request) { return s
 EXPORT(BOOL) SendPacketsToAdaptersUnsorted(HANDLE, void**, DWORD number, DWORD* success)
 {
     *success = number;
-    return TRUE;
+    return send_result();
 }
 
 // Fails without touching the count, as ndisapi.dll before 3.8.2.

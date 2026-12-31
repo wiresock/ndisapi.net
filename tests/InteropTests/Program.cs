@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -135,6 +136,39 @@ Run("send more packets than one batch", api =>
     Assert(NativeStub.LargestBatch() <= 256, "A batch was too large.");
 });
 
+Run("last error of a failed batch", api =>
+{
+    unsafe
+    {
+        ETH_M_REQUEST* request = api.CreateEthMRequest(257);
+        request->dwPacketsSuccess = 257;
+        NativeStub.FailSend(0);
+        Assert(!api.SendPackets(request), "The failure was not returned.");
+        AssertEqual(21, Marshal.GetLastWin32Error(), "The last error");
+        AssertEqual(257, NativeStub.MstcpPackets(), "Packets to MSTCP");
+    }
+});
+
+Run("last error of a failed direction", api =>
+{
+    unsafe
+    {
+        // MSTCP is first and fails, the adapter succeeds.
+        ETH_M_REQUEST* request = api.CreateEthMRequest(2);
+        request->EthPackets[0].GetIntermediateBuffer()->m_dwDeviceFlags = PACKET_FLAG.PACKET_FLAG_ON_SEND;
+        request->dwPacketsSuccess = 2;
+        NativeStub.FailSend(0);
+        Assert(!api.SendPackets(request), "The failure was not returned.");
+        AssertEqual(21, Marshal.GetLastWin32Error(), "The last error");
+
+        // The adapter is first, both fail with a different error.
+        NativeStub.FailSend(2);
+        IntPtr[] buffers = [request->EthPackets[0].Buffer, request->EthPackets[1].Buffer];
+        Assert(!api.SendPacketsUnsorted(buffers, 2, out _), "The failure was not returned.");
+        AssertEqual(21, Marshal.GetLastWin32Error(), "The last unsorted error");
+    }
+});
+
 Run("unsorted count after a failure", api =>
 {
     unsafe
@@ -203,6 +237,57 @@ Run("fast i/o after reopen", api =>
     api.Dispose();
     api.Dispose();
     Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
+});
+
+Run("dispose while the handle is in use", api =>
+{
+    IntPtr section, secondarySection, pinned;
+    unsafe
+    {
+        Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* primary, out FAST_IO_SECTION* secondary), "Initializing failed.");
+        (section, secondarySection, pinned) = ((IntPtr)primary, (IntPtr)secondary, (IntPtr)api.CreateFastIOSection(4));
+    }
+
+    SafeFilterDriverHandle handle = api.Handle;
+    bool added = false;
+    handle.DangerousAddRef(ref added);
+    api.Dispose();
+    AssertEqual(1, NativeStub.OpenHandles(), "Open handles while in use");
+    Assert(NativeStub.IsAllocated(section) && NativeStub.IsAllocated(secondarySection), "A registered section was freed before closing the driver.");
+    Assert(api.GetPinnedArray(pinned) != null, "The pinned memory was freed.");
+
+    handle.DangerousRelease();
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+    Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
+    Assert(!NativeStub.IsAllocated(section) && !NativeStub.IsAllocated(secondarySection), "The sections were not freed.");
+    AssertThrows<KeyNotFoundException>(() => api.GetPinnedArray(pinned));
+});
+
+Run("dispose while the handle before reopening is in use", api =>
+{
+    IntPtr section;
+    unsafe
+    {
+        Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* primary, out _), "Initializing failed.");
+        section = (IntPtr)primary;
+    }
+
+    SafeFilterDriverHandle handle = api.Handle;
+    bool added = false;
+    handle.DangerousAddRef(ref added);
+    api.Reopen();
+    api.Dispose();
+    Assert(NativeStub.IsAllocated(section), "A registered section was freed before closing the driver.");
+    handle.DangerousRelease();
+    Assert(!NativeStub.IsAllocated(section), "The section was not freed.");
+});
+
+Run("reopen after dispose", api =>
+{
+    api.Reopen();
+    api.Dispose();
+    AssertThrows<ObjectDisposedException>(api.Reopen);
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
 });
 
 Run("created fast i/o section is zeroed", api =>
@@ -365,6 +450,15 @@ internal static class NativeStub
 
     [DllImport("ndisapi.dll", EntryPoint = "TestFailSection")]
     internal static extern void FailSection(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFailSend")]
+    internal static extern void FailSend(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestOpenHandles")]
+    internal static extern int OpenHandles();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestIsAllocated")]
+    internal static extern bool IsAllocated(IntPtr memory);
 
     [DllImport("ndisapi.dll", EntryPoint = "TestFreedRegisteredSection")]
     internal static extern bool FreedRegisteredSection();
