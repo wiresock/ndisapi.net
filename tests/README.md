@@ -1,4 +1,6 @@
-# Driver name regression tests
+# Regression tests
+
+## Driver names
 
 On Windows x64 with the .NET 8 SDK (or a newer SDK with the .NET 8 runtime
 and targeting pack) and Visual Studio C++ build tools, run from the repository:
@@ -21,3 +23,14 @@ managed buffer retained for `Reopen` using reflection, then have the native
 stub compare those bytes during `Reopen`. Removing name termination makes
 these checks fail deterministically, even if adjacent heap memory is zero.
 The suite also checks null arguments and invalid native handles.
+
+## Interop
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File tests/Run-DriverNameTests.ps1 -Suite InteropTests
+```
+
+This suite has the same requirements and uses its own test `ndisapi.dll`, which
+declares the ndisapi 3.8.4 static filter layout independently of the C# structures.
+It covers static filter tables, IPv4 byte order, packet batches, the lifetime of
+Fast I/O sections and adapter names. It does not test the driver itself.

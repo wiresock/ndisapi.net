@@ -1,0 +1,303 @@
+using System;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using NdisApiDotNet;
+using static NdisApiDotNet.Native.NdisApi;
+using NdisApi = NdisApiDotNet.NdisApi;
+
+int failures = 0;
+int tests = 0;
+
+void Run(string name, Action<NdisApi> test)
+{
+    tests++;
+    NativeStub.Reset();
+    try
+    {
+        using NdisApi api = NdisApi.Open();
+        test(api);
+        Console.WriteLine($"PASS {name}");
+    }
+    catch (Exception exception)
+    {
+        failures++;
+        Console.WriteLine($"FAIL {name}: {exception.Message}");
+    }
+}
+
+Run("static filter layout", _ =>
+{
+    int[] managed =
+    [
+        STATIC_FILTER.Size, STATIC_FILTER_TABLE.SizeOfHeader,
+        Offset<STATIC_FILTER>(nameof(STATIC_FILTER.m_DataLinkFilter)), Offset<STATIC_FILTER>(nameof(STATIC_FILTER.m_NetworkFilter)),
+        Offset<STATIC_FILTER>(nameof(STATIC_FILTER.m_TransportFilter)), Offset<STATIC_FILTER>(nameof(STATIC_FILTER.m_ulProcessId)),
+        Offset<STATIC_FILTER>(nameof(STATIC_FILTER.m_ulUniqueFilterId)), Marshal.SizeOf<ICMP_FILTER>()
+    ];
+
+    for (int i = 0; i < managed.Length; i++)
+        AssertEqual(NativeStub.Layout(i), managed[i], $"Layout value {i}");
+});
+
+Run("filter array round trip", api =>
+{
+    Assert(api.SetPacketFilterTable([Filter(1), Filter(2), Filter(3)]), "Setting the table failed.");
+    AssertIds(1, 2, 3);
+    Assert(api.GetPacketFilters(out STATIC_FILTER[] filters), "Getting the filters failed.");
+    Assert(filters.Select(x => x.m_ulUniqueFilterId).SequenceEqual([1ul, 2ul, 3ul]), "The filters changed.");
+    Assert(filters[2].m_NetworkFilter.m_IPv4.m_DestAddress.m_IpSubnet.Address.Equals(IPAddress.Parse("10.0.0.3")), "The address changed.");
+});
+
+Run("filter table pointer", api =>
+{
+    unsafe
+    {
+        STATIC_FILTER_TABLE* table = api.CreateStaticFilterTable(2);
+        table->StaticFilters[0] = Filter(1);
+        table->StaticFilters[1] = Filter(2);
+        Assert(api.SetPacketFilterTable(table), "Setting the table failed.");
+        api.DisposeObject(table);
+    }
+    AssertIds(1, 2);
+});
+
+Run("filter table by value", api =>
+{
+    Assert(api.GetPacketFilterTable(out STATIC_FILTER_TABLE empty) && empty.m_TableSize == 0, "An empty table was not returned.");
+    var table = new STATIC_FILTER_TABLE { m_TableSize = 1, m_StaticFilters = Filter(7) };
+    Assert(api.SetPacketFilterTable(table), "Setting a single filter failed.");
+    Assert(api.GetPacketFilterTable(out STATIC_FILTER_TABLE single) && single.m_StaticFilters.m_ulUniqueFilterId == 7, "The filter was not returned.");
+    table.m_TableSize = 2;
+    AssertThrows<ArgumentException>(() => api.SetPacketFilterTable(table));
+    AssertIds(7);
+    api.SetPacketFilterTable([Filter(1), Filter(2)]);
+    AssertThrows<InvalidOperationException>(() => api.GetPacketFilterTable(out _));
+});
+
+Run("reset stats", api =>
+{
+    STATIC_FILTER filter = Filter(1);
+    filter.m_PacketsIn = 5;
+    api.SetPacketFilterTable([filter, filter]);
+    Assert(api.GetPacketFiltersResetStats(out STATIC_FILTER[] before) && before.All(x => x.m_PacketsIn == 5), "The stats were not returned.");
+    Assert(api.GetPacketFilters(out STATIC_FILTER[] after) && after.All(x => x.m_PacketsIn == 0), "The stats were not reset.");
+});
+
+Run("individual filters", api =>
+{
+    STATIC_FILTER first = Filter(1), second = Filter(2), third = Filter(ulong.MaxValue - 1);
+    Assert(api.AddStaticFilterBack(ref third) && api.AddStaticFilterFront(ref first) && api.InsertStaticFilter(ref second, 1), "Adding the filters failed.");
+    AssertIds(1, 2, ulong.MaxValue - 1);
+    Assert(api.DeleteStaticFilterById(ulong.MaxValue - 1) && api.RemoveStaticFilter(0), "Removing the filters failed.");
+    AssertIds(2);
+    Assert(!api.DeleteStaticFilterById(42), "An unknown filter was removed.");
+    AssertEqual(1168, Marshal.GetLastWin32Error(), "The last error");
+});
+
+Run("IPv4 network byte order", api =>
+{
+    api.SetPacketFilterTable([Filter(1)]);
+    AssertEqual(0x0100000Au, NativeStub.FilterDestination(0), "The native address");
+    AssertEqual(0x0100000Au, new IP_RANGE_V4(IPAddress.Parse("::ffff:10.0.0.1")).m_StartIp, "The mapped address");
+});
+
+Run("ICMP filter", api =>
+{
+    var filter = new STATIC_FILTER();
+    filter.m_TransportFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.ICMP;
+    filter.m_TransportFilter.m_Icmp.m_TypeRange = new BYTE_RANGE(1, 2);
+    filter.m_TransportFilter.m_Icmp.m_CodeRange = new BYTE_RANGE(3);
+    api.SetPacketFilterTable([filter]);
+    AssertEqual(0x03030201u, NativeStub.FilterIcmp(0), "The native ranges");
+});
+
+Run("unmapped adapter", _ =>
+{
+    var filter = new STATIC_FILTER { m_Adapter = STATIC_FILTER_ADAPTER_UNMAPPED };
+    filter.AdapterHandle = filter.AdapterHandle;
+    AssertEqual((ulong)STATIC_FILTER_ADAPTER_UNMAPPED, filter.m_Adapter, "The adapter");
+});
+
+Run("send more packets than one batch", api =>
+{
+    unsafe
+    {
+        ETH_M_REQUEST* request = api.CreateEthMRequest(600);
+        for (int i = 0; i < 600; i++)
+            request->EthPackets[i].GetIntermediateBuffer()->m_dwDeviceFlags = i < 300 ? PACKET_FLAG.PACKET_FLAG_ON_SEND : PACKET_FLAG.PACKET_FLAG_ON_RECEIVE;
+        request->dwPacketsSuccess = 600;
+        Assert(api.SendPackets(request), "Sending failed.");
+    }
+    AssertEqual(300, NativeStub.AdapterPackets(), "Packets to the adapter");
+    AssertEqual(300, NativeStub.MstcpPackets(), "Packets to MSTCP");
+    Assert(NativeStub.LargestBatch() <= 256, "A batch was too large.");
+});
+
+Run("unsorted count after a failure", api =>
+{
+    unsafe
+    {
+        INTERMEDIATE_BUFFER* sent = api.CreateIntermediateBuffer(), received = api.CreateIntermediateBuffer();
+        sent->m_dwDeviceFlags = PACKET_FLAG.PACKET_FLAG_ON_SEND;
+        received->m_dwDeviceFlags = PACKET_FLAG.PACKET_FLAG_ON_RECEIVE;
+        Assert(!api.SendPacketsUnsorted([(IntPtr)sent, (IntPtr)received], 2, out uint count), "The failure was not returned.");
+        AssertEqual(1u, count, "The number of packets");
+    }
+});
+
+Run("zero multiple request", api =>
+{
+    unsafe
+    {
+        ETH_M_REQUEST* request = api.CreateEthMRequest(2);
+        IntPtr buffer = request->EthPackets[1].Buffer;
+        ((INTERMEDIATE_BUFFER*)buffer)->m_Length = 5;
+        api.ZeroObject(request);
+        AssertEqual(2u, request->dwPacketsNumber, "The number of packets");
+        AssertEqual(buffer, request->EthPackets[1].Buffer, "The buffer");
+        AssertEqual(0u, ((INTERMEDIATE_BUFFER*)buffer)->m_Length, "The length");
+    }
+});
+
+Run("fast i/o failure keeps registered sections", api =>
+{
+    NativeStub.FailSection(2);
+    unsafe
+    {
+        Assert(!api.InitializeFastIo(4, 3, out FAST_IO_SECTION* section, out FAST_IO_SECTION*[] secondary), "The failure was not returned.");
+        Assert(section == null && secondary == null, "Sections were returned.");
+    }
+    AssertEqual(2, NativeStub.Sections(), "Registered sections");
+    api.Dispose();
+    Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
+});
+
+Run("fast i/o after reopen", api =>
+{
+    unsafe
+    {
+        Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* before, out _), "Initializing failed.");
+        api.Reopen();
+        Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* after, out _), "Initializing after reopening failed.");
+        Assert(before != after, "The unregistered section was returned.");
+    }
+    AssertEqual(2, NativeStub.Sections(), "Registered sections");
+    api.Dispose();
+    api.Dispose();
+    Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
+});
+
+Run("created fast i/o section is zeroed", api =>
+{
+    unsafe
+    {
+        // Fill and release arrays first, so stale memory is likely to be reused.
+        for (int i = 0; i < 50; i++)
+        {
+            IntPtr pointer = (IntPtr)api.CreateFastIOSection(64);
+            byte[] bytes = api.GetPinnedArray(pointer);
+            Assert(bytes.All(x => x == 0), "The section has stale data.");
+            bytes.AsSpan().Fill(0xFF);
+            api.DisposeObject(pointer);
+            GC.Collect();
+        }
+    }
+});
+
+Run("ANSI friendly name", _ =>
+{
+    var adapter = new NetworkAdapter(IntPtr.Zero, Encoding.ASCII.GetBytes("\\DEVICE\\{0}\0"), NDIS_MEDIUM.NdisMedium802_3, new byte[6], 1500);
+    char[] expected = new char[64];
+    NativeStub.FriendlyName(expected, expected.Length);
+    AssertEqual(new string(expected).TrimEnd('\0'), adapter.FriendlyName, "The name");
+});
+
+Console.WriteLine($"{tests - failures}/{tests} tests passed.");
+return failures == 0 ? 0 : 1;
+
+static STATIC_FILTER Filter(ulong id)
+{
+    var filter = new STATIC_FILTER
+    {
+        m_FilterAction = FILTER_PACKET_ACTION.FILTER_PACKET_PASS_RDR,
+        m_ValidFields = STATIC_FILTER_FIELDS.NETWORK_LAYER_VALID | STATIC_FILTER_FIELDS.FILTER_ID_VALID,
+        m_ulUniqueFilterId = id
+    };
+    filter.m_NetworkFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.IPV4;
+    filter.m_NetworkFilter.m_IPv4.m_DestAddress.m_IpSubnet = new IP_SUBNET_V4(new IPAddress([10, 0, 0, (byte)id]), IPAddress.Broadcast);
+    return filter;
+}
+
+static int Offset<T>(string field) => (int)Marshal.OffsetOf<T>(field);
+
+static void AssertIds(params ulong[] ids)
+{
+    for (int i = 0; i < ids.Length; i++)
+        AssertEqual(ids[i], NativeStub.FilterId(i), $"Native filter {i}");
+}
+
+static void AssertEqual<T>(T expected, T actual, string message)
+{
+    if (!Equals(expected, actual))
+        throw new Exception($"{message}: expected {expected}, got {actual}.");
+}
+
+static void AssertThrows<T>(Action action) where T : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (T)
+    {
+        return;
+    }
+    throw new Exception($"Expected {typeof(T).Name}.");
+}
+
+static void Assert(bool condition, string message)
+{
+    if (!condition)
+        throw new Exception(message);
+}
+
+internal static class NativeStub
+{
+    [DllImport("ndisapi.dll", EntryPoint = "TestReset")]
+    internal static extern void Reset();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFriendlyName", CharSet = CharSet.Unicode)]
+    internal static extern void FriendlyName([Out] char[] name, int length);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestLayout")]
+    internal static extern int Layout(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFilterId")]
+    internal static extern ulong FilterId(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFilterDestination")]
+    internal static extern uint FilterDestination(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFilterIcmp")]
+    internal static extern uint FilterIcmp(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestAdapterPackets")]
+    internal static extern int AdapterPackets();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestMstcpPackets")]
+    internal static extern int MstcpPackets();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestLargestBatch")]
+    internal static extern int LargestBatch();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestSections")]
+    internal static extern int Sections();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFailSection")]
+    internal static extern void FailSection(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestFreedRegisteredSection")]
+    internal static extern bool FreedRegisteredSection();
+}

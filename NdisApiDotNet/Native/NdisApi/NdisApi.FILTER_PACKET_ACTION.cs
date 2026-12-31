@@ -32,6 +32,18 @@ public static partial class NdisApi
         /// <summary>
         /// Redirect packet to the client application.
         /// </summary>
-        FILTER_PACKET_REDIRECT = 0x00000003
+        FILTER_PACKET_REDIRECT = 0x00000003,
+
+        /// <summary>
+        /// Pass the original packet and deliver one observation copy to the client application, in every adapter mode.
+        /// </summary>
+        /// <remarks>Do not send the observation copy back as if it were a redirected packet.</remarks>
+        FILTER_PACKET_PASS_RDR = 0x00000004,
+
+        /// <summary>
+        /// Drop the original packet and deliver one observation copy to the client application, in every adapter mode.
+        /// </summary>
+        /// <remarks>Do not send the observation copy back as if it were a redirected packet.</remarks>
+        FILTER_PACKET_DROP_RDR = 0x00000005
     }
 }

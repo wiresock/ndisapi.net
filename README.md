@@ -10,6 +10,47 @@ NDISAPI.NET is a .NET library that provides a C# interface for interacting with 
 - **Filter and Modify Packets**: Filter network packets based on various parameters and modify packets.
 - **Send Raw Packets**: Send raw packets, a powerful tool for network testing and simulation.
 
+## Requirements
+
+This version matches ndisapi and the Windows Packet Filter driver **3.8.4**. Place the `ndisapi.dll` of the [same release](https://github.com/wiresock/ndisapi/releases) and your process architecture next to your application, and install the matching driver.
+
+An `ndisapi.dll` older than 3.7.1 uses a smaller `STATIC_FILTER` and can't be combined with this version. Compare `NdisApi.GetNativeVersion()` with `Native.NdisApi.NDISRD_VERSION` to check the version of the loaded driver.
+
+## Static Filters
+
+Pass filters as an array, or as a pointer to a table from `CreateStaticFilterTable`. A `STATIC_FILTER_TABLE` passed by value only holds a single filter, so larger tables are rejected.
+
+```csharp
+using static NdisApiDotNet.Native.NdisApi;
+
+var redirectDns = new STATIC_FILTER
+{
+    m_dwDirectionFlags = PACKET_FLAG.PACKET_FLAG_ON_SEND,
+    m_FilterAction = FILTER_PACKET_ACTION.FILTER_PACKET_REDIRECT,
+    m_ValidFields = STATIC_FILTER_FIELDS.NETWORK_LAYER_VALID | STATIC_FILTER_FIELDS.TRANSPORT_LAYER_VALID
+};
+
+redirectDns.m_NetworkFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.IPV4;
+redirectDns.m_NetworkFilter.m_IPv4.m_ValidFields = IP_V4_FILTER_FIELDS.IP_V4_FILTER_PROTOCOL;
+redirectDns.m_NetworkFilter.m_IPv4.m_Protocol = 17; // UDP.
+redirectDns.m_TransportFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.TCPUDP;
+redirectDns.m_TransportFilter.m_TcpUdp.m_ValidFields = TCPUDP_FILTER_FIELDS.TCPUDP_DEST_PORT;
+redirectDns.m_TransportFilter.m_TcpUdp.m_DestPort = new PORT_RANGE(53);
+
+var passOthers = new STATIC_FILTER
+{
+    m_dwDirectionFlags = PACKET_FLAG.PACKET_FLAG_ON_SEND | PACKET_FLAG.PACKET_FLAG_ON_RECEIVE,
+    m_FilterAction = FILTER_PACKET_ACTION.FILTER_PACKET_PASS
+};
+
+if (!filter.SetPacketFilterTable(new[] { redirectDns, passOthers }))
+    throw new Win32Exception(Marshal.GetLastWin32Error());
+
+filter.GetPacketFilters(out STATIC_FILTER[] filters);
+```
+
+Individual filters can be changed with `AddStaticFilterFront`, `AddStaticFilterBack`, `InsertStaticFilter`, `RemoveStaticFilter` and `DeleteStaticFilterById`.
+
 ## Demo Code
 
 The following demo code demonstrates how to use NDISAPI.NET to interact with the Windows Packet Filter driver, enumerate network adapters, set an adapter to packet filtering mode, and read packets from the network adapter.

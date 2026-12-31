@@ -164,7 +164,7 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Gets the native version of the filter driver.
 	/// </summary>
-	/// <returns><see cref="uint" />.</returns>
+	/// <returns>The version in the format of <see cref="Native.NdisApi.NDISRD_VERSION" />.</returns>
 	public uint GetNativeVersion()
 	{
 		return Native.NdisApi.GetDriverVersion(Handle);
@@ -566,6 +566,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="buffers">The buffers.</param>
 	/// <param name="dwPacketsNum">The number of packets that should be send from the <see cref="buffers" />.</param>
 	/// <param name="pdwPacketsSuccess">The number of send packets.</param>
+	/// <remarks>
+	/// Success doesn't mean that all packets were accepted: the number of sent packets can be lower than <see cref="dwPacketsNum" /> and
+	/// doesn't tell which packets were accepted, so do not use it as an offset to retry from.
+	/// </remarks>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPacketsToAdaptersUnsorted(IntPtr[] buffers, uint dwPacketsNum, ref uint pdwPacketsSuccess)
 	{
@@ -588,6 +592,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="buffers">The buffers.</param>
 	/// <param name="dwPacketsNum">The number of packets that should be send from the <see cref="buffers" />.</param>
 	/// <param name="pdwPacketsSuccess">The number of sent packets.</param>
+	/// <remarks>
+	/// Success doesn't mean that all packets were accepted: the number of sent packets can be lower than <see cref="dwPacketsNum" /> and
+	/// doesn't tell which packets were accepted, so do not use it as an offset to retry from.
+	/// </remarks>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPacketsToMstcpUnsorted(IntPtr[] buffers, uint dwPacketsNum, ref uint pdwPacketsSuccess)
 	{
@@ -600,6 +608,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="buffers">The buffers.</param>
 	/// <param name="dwPacketsNum">The number of packets that should be send from the <see cref="buffers" />.</param>
 	/// <param name="pdwPacketsSuccess">The number of sent packets.</param>
+	/// <remarks>
+	/// Success doesn't mean that all packets were accepted: the number of sent packets can be lower than <see cref="dwPacketsNum" /> and
+	/// doesn't tell which packets were accepted, so do not use it as an offset to retry from.
+	/// </remarks>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPacketsUnsorted(IntPtr[] buffers, uint dwPacketsNum, out uint pdwPacketsSuccess)
 	{
@@ -916,6 +928,27 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
+	/// Sets the event that is signaled when the hardware packet filter of the specified <see cref="networkAdapter" /> changes.
+	/// </summary>
+	/// <param name="networkAdapter">The network adapter.</param>
+	/// <param name="safeWaitHandle">The safe wait handle.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool SetHwPacketFilterEvent(NetworkAdapter networkAdapter, SafeWaitHandle safeWaitHandle)
+	{
+		return Native.NdisApi.SetHwPacketFilterEvent(Handle, networkAdapter.Handle, safeWaitHandle);
+	}
+
+	/// <summary>
+	/// Resets the currently set hardware packet filter event.
+	/// </summary>
+	/// <param name="networkAdapter">The network adapter.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool ResetHwPacketFilterEvent(NetworkAdapter networkAdapter)
+	{
+		return Native.NdisApi.SetHwPacketFilterEvent(Handle, networkAdapter.Handle, IntPtr.Zero);
+	}
+
+	/// <summary>
 	/// Sets the packet filter table from a table with a single filter.
 	/// </summary>
 	/// <param name="filterTable">The filter table.</param>
@@ -1121,12 +1154,197 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
+	/// Adds the filter to the front of the packet filter table.
+	/// </summary>
+	/// <param name="filter">The filter.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool AddStaticFilterFront(ref Native.NdisApi.STATIC_FILTER filter)
+	{
+		return Native.NdisApi.AddStaticFilterFront(Handle, ref filter);
+	}
+
+	/// <summary>
+	/// Adds the filter to the back of the packet filter table.
+	/// </summary>
+	/// <param name="filter">The filter.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool AddStaticFilterBack(ref Native.NdisApi.STATIC_FILTER filter)
+	{
+		return Native.NdisApi.AddStaticFilterBack(Handle, ref filter);
+	}
+
+	/// <summary>
+	/// Inserts the filter at the specified position of the packet filter table.
+	/// </summary>
+	/// <param name="filter">The filter.</param>
+	/// <param name="position">The position, filters with a lower position are applied first.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool InsertStaticFilter(ref Native.NdisApi.STATIC_FILTER filter, uint position)
+	{
+		return Native.NdisApi.InsertStaticFilter(Handle, ref filter, position);
+	}
+
+	/// <summary>
+	/// Removes the filter at the specified index of the packet filter table.
+	/// </summary>
+	/// <param name="index">The index of the filter.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool RemoveStaticFilter(uint index)
+	{
+		return Native.NdisApi.RemoveStaticFilter(Handle, index);
+	}
+
+	/// <summary>
+	/// Deletes the filter with the specified unique identifier.
+	/// </summary>
+	/// <param name="filterId">The <see cref="Native.NdisApi.STATIC_FILTER.m_ulUniqueFilterId" /> of the filter.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool DeleteStaticFilterById(ulong filterId)
+	{
+		return Native.NdisApi.DeleteStaticFilterById(Handle, filterId);
+	}
+
+	/// <summary>
 	/// Resets the packet filter table.
 	/// </summary>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool ResetPacketFilterTable()
 	{
 		return Native.NdisApi.ResetPacketFilterTable(Handle);
+	}
+
+	/// <summary>
+	/// Enables the packet filter cache.
+	/// </summary>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool EnablePacketFilterCache()
+	{
+		return Native.NdisApi.EnablePacketFilterCache(Handle);
+	}
+
+	/// <summary>
+	/// Disables the packet filter cache.
+	/// </summary>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool DisablePacketFilterCache()
+	{
+		return Native.NdisApi.DisablePacketFilterCache(Handle);
+	}
+
+	/// <summary>
+	/// Enables the packet fragment cache.
+	/// </summary>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool EnablePacketFragmentCache()
+	{
+		return Native.NdisApi.EnablePacketFragmentCache(Handle);
+	}
+
+	/// <summary>
+	/// Disables the packet fragment cache.
+	/// </summary>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool DisablePacketFragmentCache()
+	{
+		return Native.NdisApi.DisablePacketFragmentCache(Handle);
+	}
+
+	/// <summary>
+	/// Gets the effective size of the driver's intermediate buffer pool.
+	/// </summary>
+	/// <returns>The pool size if valid, <c>-1</c> otherwise.</returns>
+	public int GetIntermediateBufferPoolSize()
+	{
+		uint size = 0;
+		if (Native.NdisApi.GetIntermediateBufferPoolSize(Handle, ref size))
+			return (int)size;
+		
+		return -1;
+	}
+
+	/// <summary>
+	/// Gets the configured pool size multiplier of the driver.
+	/// </summary>
+	/// <returns>The pool size multiplier, <c>0</c> if it isn't configured.</returns>
+	public uint GetPoolSize()
+	{
+		return Native.NdisApi.GetPoolSize();
+	}
+
+	/// <summary>
+	/// Sets the pool size multiplier of the driver.
+	/// </summary>
+	/// <param name="poolSize">The pool size multiplier, the pool contains 2048 packets for each step up to a maximum of 10.</param>
+	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	public bool SetPoolSize(uint poolSize)
+	{
+		return Native.NdisApi.SetPoolSize(poolSize);
+	}
+
+	/// <summary>
+	/// Determines whether the network adapter is the NDISWAN IP interface.
+	/// </summary>
+	/// <param name="networkAdapter">The network adapter.</param>
+	/// <returns><c>true</c> if it is; otherwise, <c>false</c>.</returns>
+	public bool IsNdiswanIp(NetworkAdapter networkAdapter)
+	{
+		return Native.NdisApi.IsNdiswanIp(networkAdapter.Name);
+	}
+
+	/// <summary>
+	/// Determines whether the network adapter is the NDISWAN IPv6 interface.
+	/// </summary>
+	/// <param name="networkAdapter">The network adapter.</param>
+	/// <returns><c>true</c> if it is; otherwise, <c>false</c>.</returns>
+	public bool IsNdiswanIpv6(NetworkAdapter networkAdapter)
+	{
+		return Native.NdisApi.IsNdiswanIpv6(networkAdapter.Name);
+	}
+
+	/// <summary>
+	/// Determines whether the network adapter is the NDISWAN BH interface.
+	/// </summary>
+	/// <param name="networkAdapter">The network adapter.</param>
+	/// <returns><c>true</c> if it is; otherwise, <c>false</c>.</returns>
+	public bool IsNdiswanBh(NetworkAdapter networkAdapter)
+	{
+		return Native.NdisApi.IsNdiswanBh(networkAdapter.Name);
+	}
+
+	/// <summary>
+	/// Recalculates the IP checksum of the packet.
+	/// </summary>
+	/// <param name="buffer">The buffer.</param>
+	public void RecalculateIPChecksum(Native.NdisApi.INTERMEDIATE_BUFFER* buffer)
+	{
+		Native.NdisApi.RecalculateIPChecksum(buffer);
+	}
+
+	/// <summary>
+	/// Recalculates the ICMP checksum of the packet.
+	/// </summary>
+	/// <param name="buffer">The buffer.</param>
+	public void RecalculateICMPChecksum(Native.NdisApi.INTERMEDIATE_BUFFER* buffer)
+	{
+		Native.NdisApi.RecalculateICMPChecksum(buffer);
+	}
+
+	/// <summary>
+	/// Recalculates the TCP checksum of the packet.
+	/// </summary>
+	/// <param name="buffer">The buffer.</param>
+	public void RecalculateTCPChecksum(Native.NdisApi.INTERMEDIATE_BUFFER* buffer)
+	{
+		Native.NdisApi.RecalculateTCPChecksum(buffer);
+	}
+
+	/// <summary>
+	/// Recalculates the UDP checksum of the packet.
+	/// </summary>
+	/// <param name="buffer">The buffer.</param>
+	public void RecalculateUDPChecksum(Native.NdisApi.INTERMEDIATE_BUFFER* buffer)
+	{
+		Native.NdisApi.RecalculateUDPChecksum(buffer);
 	}
 
 	/// <summary>

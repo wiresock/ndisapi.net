@@ -24,8 +24,9 @@ public static partial class NdisApi
     public struct STATIC_FILTER
     {
         /// <summary>
-        /// The adapter handle.
+        /// The adapter handle, or zero for all adapters.
         /// </summary>
+        /// <remarks>Tables read by a 32-bit process on 64-bit Windows can contain <see cref="STATIC_FILTER_ADAPTER_UNMAPPED" />.</remarks>
         public ulong m_Adapter;
 
         /// <summary>
@@ -84,12 +85,30 @@ public static partial class NdisApi
         public TRANSPORT_LAYER_FILTER m_TransportFilter;
 
         /// <summary>
+        /// The process the filter belongs to, the driver removes the filter when this process exits.
+        /// </summary>
+        /// <remarks>Requires <see cref="STATIC_FILTER_FIELDS.PROCESS_ID_VALID" />.</remarks>
+        public ulong m_ulProcessId;
+
+        /// <summary>
+        /// The unique identifier of the filter.
+        /// </summary>
+        /// <remarks>Requires <see cref="STATIC_FILTER_FIELDS.FILTER_ID_VALID" />.</remarks>
+        public ulong m_ulUniqueFilterId;
+
+        private readonly ulong m_ulReserved1;
+        private readonly ulong m_ulReserved2;
+        private readonly ulong m_ulReserved3;
+        private readonly ulong m_ulReserved4;
+
+        /// <summary>
         /// Gets or sets the adapter handle.
         /// </summary>
-        public IntPtr AdapterHandle
+        public unsafe IntPtr AdapterHandle
         {
-            get => (IntPtr) m_Adapter;
-            set => m_Adapter = (ulong) value;
+            // Converting through a pointer doesn't throw for STATIC_FILTER_ADAPTER_UNMAPPED in 32-bit processes.
+            get => (IntPtr)(void*) m_Adapter;
+            set => m_Adapter = (ulong)(void*) value;
         }
 
         /// <summary>

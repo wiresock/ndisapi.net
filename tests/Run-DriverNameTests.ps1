@@ -1,5 +1,7 @@
+param([ValidateSet('DriverNameTests', 'InteropTests')][string]$Suite = 'DriverNameTests')
+
 $ErrorActionPreference = 'Stop'
-$project = Join-Path $PSScriptRoot 'DriverNameTests/DriverNameTests.csproj'
+$project = Join-Path $PSScriptRoot "$Suite/$Suite.csproj"
 $testDirectory = Split-Path $project
 $output = Join-Path $testDirectory 'bin/x64/Release/net8.0'
 
@@ -29,7 +31,7 @@ Push-Location $output
 try {
     & cl.exe /nologo /LD /MT /EHsc /W4 (Join-Path $testDirectory 'native-stub.cpp') /Fostub.obj /link /OUT:ndisapi.dll /IMPLIB:stub.lib
     if ($LASTEXITCODE -ne 0) { throw 'The native test stub build failed.' }
-    & dotnet (Join-Path $output 'DriverNameTests.dll')
+    & dotnet (Join-Path $output "$Suite.dll")
     $testExitCode = $LASTEXITCODE
 }
 finally { Pop-Location }

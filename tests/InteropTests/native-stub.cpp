@@ -1,0 +1,206 @@
+#include <windows.h>
+#include <cstddef>
+#include <cstring>
+#include <vector>
+
+// Native layouts of ndisapi 3.8.4, include/Common.h. These are declared here
+// instead of generated from the C# structures, so a difference fails the tests.
+namespace {
+#pragma pack(push, 1)
+struct IP_ADDRESS_V4 { DWORD type; DWORD first; DWORD second; };
+struct IP_ADDRESS_V6 { DWORD type; BYTE first[16]; BYTE second[16]; };
+struct IP_V4_FILTER { DWORD valid; IP_ADDRESS_V4 source; IP_ADDRESS_V4 destination; BYTE protocol; BYTE padding[3]; };
+struct IP_V6_FILTER { DWORD valid; IP_ADDRESS_V6 source; IP_ADDRESS_V6 destination; BYTE protocol; BYTE padding[3]; };
+struct ETH_802_3_FILTER { DWORD valid; BYTE source[6]; BYTE destination[6]; WORD protocol; WORD padding; };
+struct TCPUDP_FILTER { DWORD valid; WORD source[2]; WORD destination[2]; BYTE flags; BYTE padding[3]; };
+struct ICMP_FILTER { DWORD valid; BYTE type[2]; BYTE code[2]; };
+struct STATIC_FILTER
+{
+    ULONGLONG adapter;
+    DWORD direction;
+    DWORD action;
+    DWORD valid;
+    DWORD last_reset;
+    ULONGLONG packets_in, bytes_in, packets_out, bytes_out;
+    struct { DWORD selector; ETH_802_3_FILTER ethernet; } data_link;
+    struct { DWORD selector; union { IP_V4_FILTER ipv4; IP_V6_FILTER ipv6; }; } network;
+    struct { DWORD selector; union { TCPUDP_FILTER tcpudp; ICMP_FILTER icmp; }; } transport;
+    ULONGLONG process_id;
+    ULONGLONG unique_filter_id;
+    ULONGLONG reserved[4];
+};
+struct STATIC_FILTER_TABLE { DWORD size; DWORD padding; STATIC_FILTER filters[1]; };
+struct ETH_M_REQUEST { HANDLE adapter; unsigned number; unsigned success; void* packets[1]; };
+#pragma pack(pop)
+
+std::vector<STATIC_FILTER> filters;
+std::vector<void*> to_adapter, to_mstcp;
+std::vector<void*> sections;
+int largest_batch = 0;
+int failing_section = -1;
+bool freed_registered_section = false;
+const char ansi_name[] = "Ethernet \xE4";
+
+bool is_zeroed(const void* section, DWORD size)
+{
+    for (DWORD i = 0; i < size; ++i)
+        if (static_cast<const BYTE*>(section)[i])
+            return false;
+    return true;
+}
+
+BOOL register_section(void* section, DWORD size)
+{
+    if (static_cast<int>(sections.size()) == failing_section || !is_zeroed(section, size))
+    {
+        SetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    sections.push_back(section);
+    return TRUE;
+}
+
+BOOL send(std::vector<void*>& target, const ETH_M_REQUEST* request)
+{
+    if (static_cast<int>(request->number) > largest_batch)
+        largest_batch = static_cast<int>(request->number);
+    target.insert(target.end(), request->packets, request->packets + request->number);
+    return TRUE;
+}
+}
+
+#define EXPORT(type) extern "C" __declspec(dllexport) type __stdcall
+
+EXPORT(void) TestReset()
+{
+    filters.clear();
+    to_adapter.clear();
+    to_mstcp.clear();
+    sections.clear();
+    largest_batch = 0;
+    failing_section = -1;
+    freed_registered_section = false;
+}
+
+EXPORT(int) TestLayout(int index)
+{
+    const size_t values[] = {
+        sizeof(STATIC_FILTER), offsetof(STATIC_FILTER_TABLE, filters),
+        offsetof(STATIC_FILTER, data_link), offsetof(STATIC_FILTER, network), offsetof(STATIC_FILTER, transport),
+        offsetof(STATIC_FILTER, process_id), offsetof(STATIC_FILTER, unique_filter_id), sizeof(ICMP_FILTER)
+    };
+    return static_cast<int>(values[index]);
+}
+
+EXPORT(ULONGLONG) TestFilterId(int index) { return filters[index].unique_filter_id; }
+EXPORT(DWORD) TestFilterDestination(int index) { return filters[index].network.ipv4.destination.first; }
+EXPORT(DWORD) TestFilterIcmp(int index) { DWORD value; std::memcpy(&value, filters[index].transport.icmp.type, 4); return value; }
+EXPORT(int) TestAdapterPackets() { return static_cast<int>(to_adapter.size()); }
+EXPORT(int) TestMstcpPackets() { return static_cast<int>(to_mstcp.size()); }
+EXPORT(int) TestLargestBatch() { return largest_batch; }
+EXPORT(int) TestSections() { return static_cast<int>(sections.size()); }
+EXPORT(void) TestFailSection(int index) { failing_section = index; }
+EXPORT(BOOL) TestFreedRegisteredSection() { return freed_registered_section; }
+
+EXPORT(HANDLE) OpenFilterDriver(const void*) { return reinterpret_cast<HANDLE>(0x1234); }
+
+EXPORT(void) CloseFilterDriver(HANDLE)
+{
+    // The driver writes to the registered sections up to this point.
+    for (size_t i = 0; i < sections.size(); ++i)
+        if (!HeapValidate(GetProcessHeap(), 0, sections[i]))
+            freed_registered_section = true;
+    sections.clear();
+}
+
+EXPORT(BOOL) SetPacketFilterTable(HANDLE, const STATIC_FILTER_TABLE* table)
+{
+    filters.assign(table->filters, table->filters + table->size);
+    return TRUE;
+}
+
+EXPORT(BOOL) GetPacketFilterTableSize(HANDLE, DWORD* size)
+{
+    *size = static_cast<DWORD>(filters.size());
+    return TRUE;
+}
+
+EXPORT(BOOL) GetPacketFilterTable(HANDLE, STATIC_FILTER_TABLE* table)
+{
+    if (table->size < filters.size())
+    {
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    table->size = static_cast<DWORD>(filters.size());
+    std::memcpy(table->filters, filters.data(), filters.size() * sizeof(STATIC_FILTER));
+    return TRUE;
+}
+
+EXPORT(BOOL) GetPacketFilterTableResetStats(HANDLE handle, STATIC_FILTER_TABLE* table)
+{
+    if (!GetPacketFilterTable(handle, table))
+        return FALSE;
+    for (size_t i = 0; i < filters.size(); ++i)
+        filters[i].packets_in = filters[i].bytes_in = filters[i].packets_out = filters[i].bytes_out = 0;
+    return TRUE;
+}
+
+EXPORT(BOOL) AddStaticFilterFront(HANDLE, const STATIC_FILTER* filter) { filters.insert(filters.begin(), *filter); return TRUE; }
+EXPORT(BOOL) AddStaticFilterBack(HANDLE, const STATIC_FILTER* filter) { filters.push_back(*filter); return TRUE; }
+
+EXPORT(BOOL) InsertStaticFilter(HANDLE, const STATIC_FILTER* filter, unsigned long position)
+{
+    filters.insert(filters.begin() + position, *filter);
+    return TRUE;
+}
+
+EXPORT(BOOL) RemoveStaticFilter(HANDLE, DWORD index)
+{
+    filters.erase(filters.begin() + index);
+    return TRUE;
+}
+
+EXPORT(BOOL) DeleteStaticFilterById(HANDLE, ULARGE_INTEGER id)
+{
+    for (size_t i = 0; i < filters.size(); ++i)
+    {
+        if (filters[i].unique_filter_id == id.QuadPart)
+        {
+            filters.erase(filters.begin() + i);
+            return TRUE;
+        }
+    }
+    SetLastError(ERROR_NOT_FOUND);
+    return FALSE;
+}
+
+EXPORT(BOOL) SendPacketsToAdapter(HANDLE, const ETH_M_REQUEST* request) { return send(to_adapter, request); }
+EXPORT(BOOL) SendPacketsToMstcp(HANDLE, const ETH_M_REQUEST* request) { return send(to_mstcp, request); }
+
+EXPORT(BOOL) SendPacketsToAdaptersUnsorted(HANDLE, void**, DWORD number, DWORD* success)
+{
+    *success = number;
+    return TRUE;
+}
+
+// Fails without touching the count, as ndisapi.dll before 3.8.2.
+EXPORT(BOOL) SendPacketsToMstcpUnsorted(HANDLE, void**, DWORD, DWORD*)
+{
+    SetLastError(ERROR_GEN_FAILURE);
+    return FALSE;
+}
+
+EXPORT(BOOL) InitializeFastIo(HANDLE, void* section, DWORD size) { return register_section(section, size); }
+EXPORT(BOOL) AddSecondaryFastIo(HANDLE, void* section, DWORD size) { return register_section(section, size); }
+
+// ndisapi.dll returns names in the ANSI code page, which differs between systems.
+EXPORT(BOOL) ConvertWindows2000AdapterName(const char*, char* name, DWORD size)
+{
+    if (size < sizeof(ansi_name))
+        return FALSE;
+    std::memcpy(name, ansi_name, sizeof(ansi_name));
+    return TRUE;
+}
+
+EXPORT(void) TestFriendlyName(wchar_t* name, int length) { MultiByteToWideChar(CP_ACP, 0, ansi_name, -1, name, length); }
