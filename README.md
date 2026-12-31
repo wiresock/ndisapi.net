@@ -20,6 +20,7 @@ An `ndisapi.dll` older than 3.7.1 uses a smaller `STATIC_FILTER` and can't be co
 
 - **IPv4 filter addresses are now converted to network byte order**, which the driver expects. This affects `IP_SUBNET_V4` and `IP_RANGE_V4` when created from or assigned an `IPAddress`. If your code reverses the address as a workaround, remove that, as the filter would otherwise silently match the wrong addresses. Values written directly to `m_Ip`, `m_IpMask`, `m_StartIp` and `m_EndIp` are not converted.
 - `SetPacketFilterTable`, `GetPacketFilterTable` and `GetPacketFilterTableResetStats` throw if a table passed by value has more than one filter, see [Static Filters](#static-filters).
+- `PACKET_OID_DATA` has room for 256 bytes of data, so it can be used as a local variable. `SetData` and `NdisrdRequest` with a `ref` structure throw for more; use `CreatePacketOidData` and pass the pointer instead.
 
 ## Static Filters
 

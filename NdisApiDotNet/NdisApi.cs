@@ -753,8 +753,13 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="packetOidData">The packet oid data.</param>
 	/// <param name="set">If set to <c>true</c>, sets the packet oid data.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ArgumentException">The length is larger than the structure, use <see cref="CreatePacketOidData" /> instead.</exception>
 	public bool NdisrdRequest(ref Native.NdisApi.PACKET_OID_DATA packetOidData, bool set)
 	{
+		// The native side reads and writes this many bytes.
+		if (packetOidData.Length > Native.NdisApi.PACKET_OID_DATA.DataCapacity)
+			throw new ArgumentException($"The length can't be larger than {Native.NdisApi.PACKET_OID_DATA.DataCapacity} bytes, use {nameof(CreatePacketOidData)} and pass the pointer instead.", nameof(packetOidData));
+
 		return Native.NdisApi.NdisrdRequest(Handle, ref packetOidData, set);
 	}
 
@@ -1424,6 +1429,28 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
+	/// Creates a new <see cref="Native.NdisApi.PACKET_OID_DATA" /> with data of any size.
+	/// </summary>
+	/// <param name="oid">The OID.</param>
+	/// <param name="data">The data to set, or an array with the size of the expected reply for a query.</param>
+	/// <remarks>The adapter handle still needs to be set.</remarks>
+	/// <returns><see cref="Native.NdisApi.PACKET_OID_DATA" />.</returns>
+	public Native.NdisApi.PACKET_OID_DATA* CreatePacketOidData(uint oid, byte[] data)
+	{
+		if (data == null)
+			throw new ArgumentNullException(nameof(data));
+
+		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.PACKET_OID_DATA.SizeOfHeader + data.Length);
+
+		var packetOidData = (Native.NdisApi.PACKET_OID_DATA*)pinnedPtr;
+		packetOidData->Oid = oid;
+		packetOidData->Length = (uint)data.Length;
+		Marshal.Copy(data, 0, (IntPtr)packetOidData->Data, data.Length);
+
+		return packetOidData;
+	}
+
+	/// <summary>
 	/// Creates a new <see cref="Native.NdisApi.STATIC_FILTER_TABLE" />.
 	/// </summary>
 	/// <param name="filterCount">The number of static filters.</param>
@@ -1550,6 +1577,15 @@ public unsafe class NdisApi : IDisposable
 		}
 
 		_pinnedManagedArrayAllocator.FreeArray((IntPtr)request);
+	}
+
+	/// <summary>
+	/// Disposes the specified <see cref="packetOidData" />.
+	/// </summary>
+	/// <param name="packetOidData">The object.</param>
+	public void DisposeObject(Native.NdisApi.PACKET_OID_DATA* packetOidData)
+	{
+		_pinnedManagedArrayAllocator.FreeArray((IntPtr)packetOidData);
 	}
 
 	/// <summary>

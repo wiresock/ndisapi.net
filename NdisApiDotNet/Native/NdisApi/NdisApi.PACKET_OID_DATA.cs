@@ -20,9 +20,18 @@ public static partial class NdisApi
     /// <summary>
     /// Used for passing a NDIS_REQUEST to the driver.
     /// </summary>
+    /// <remarks>
+    /// This has room for <see cref="DataCapacity" /> bytes of data. Use <see cref="NdisApiDotNet.NdisApi.CreatePacketOidData" /> for more.
+    /// Do not copy a smaller allocation by value, as that reads the full size of the structure.
+    /// </remarks>
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     public unsafe struct PACKET_OID_DATA
     {
+        /// <summary>
+        /// The number of bytes that fit in <see cref="Data" />.
+        /// </summary>
+        public const int DataCapacity = 256;
+
         /// <summary>
         /// The adapter handle.
         /// </summary>
@@ -41,7 +50,7 @@ public static partial class NdisApi
         /// <summary>
         /// The data.
         /// </summary>
-        public fixed byte Data[1];
+        public fixed byte Data[DataCapacity];
 
         /// <summary>
         /// Gets or sets the <see cref="byte" /> at the specified index.
@@ -75,8 +84,12 @@ public static partial class NdisApi
         /// Sets the data.
         /// </summary>
         /// <param name="data">The data.</param>
+        /// <exception cref="ArgumentException">The data is larger than <see cref="DataCapacity" />.</exception>
         public void SetData(byte[] data)
         {
+            if (data.Length > DataCapacity)
+                throw new ArgumentException($"The data can't be larger than {DataCapacity} bytes, use {nameof(NdisApiDotNet.NdisApi.CreatePacketOidData)} for more.", nameof(data));
+
             for (int i = 0; i < data.Length; i++)
             {
                 Data[i] = data[i];
@@ -178,6 +191,6 @@ public static partial class NdisApi
         /// <summary>
         /// The size of <see cref="PACKET_OID_DATA" /> without the <see cref="Data" />
         /// </summary>
-        public static int SizeOfHeader = Marshal.SizeOf<PACKET_OID_DATA>() - 1;
+        public static int SizeOfHeader = (int)Marshal.OffsetOf<PACKET_OID_DATA>(nameof(Data));
     }
 }
