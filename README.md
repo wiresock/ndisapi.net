@@ -14,7 +14,7 @@ NDISAPI.NET is a .NET library that provides a C# interface for interacting with 
 
 This version matches ndisapi and the Windows Packet Filter driver **3.8.4**. Place the `ndisapi.dll` of the [same release](https://github.com/wiresock/ndisapi/releases) and your process architecture next to your application, and install the matching driver.
 
-An `ndisapi.dll` older than 3.7.1 uses a smaller `STATIC_FILTER` and can't be combined with this version. Compare `NdisApi.GetNativeVersion()` with `Native.NdisApi.NDISRD_VERSION` to check the version of the loaded driver.
+An `ndisapi.dll` older than 3.7.1 uses a smaller `STATIC_FILTER` and can't be combined with this version. To check the version of the loaded driver, call `NdisApi.IsDriverLoaded()` first and then compare `NdisApi.GetNativeVersion()` with `Native.NdisApi.NDISRD_VERSION`. Without a loaded driver the version is `0xFFFFFFFF`, which would pass a check for 3.8.4 or newer.
 
 ### Upgrading to 3.8.4
 

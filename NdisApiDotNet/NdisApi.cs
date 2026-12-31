@@ -39,7 +39,8 @@ public unsafe class NdisApi : IDisposable
 	private readonly List<IntPtr> _retiredFastIOSections = new();
 	private Native.NdisApi.FAST_IO_SECTION* _fastIOSection;
 	private int _fastIOSectionNumberOfPackets;
-	private bool _isDisposed;
+	private int _isDisposed;
+	private int _memoryUsers = 1;
 	private Native.NdisApi.FAST_IO_SECTION*[] _secondaryFastIOSections;
 
 	/// <summary>
@@ -58,7 +59,7 @@ public unsafe class NdisApi : IDisposable
 		_ethPacketsToMstcp = CreateEthMRequest(EthMRequestPacketSize);
 		_ethPacketsToAdapter = CreateEthMRequest(EthMRequestPacketSize);
 
-		Handle = handle;
+		SetHandle(handle);
 		MaxPacketSize = maxPacketSize;
 		IntermediateBufferSize = Native.NdisApi.INTERMEDIATE_BUFFER.SizeOfHeader + maxPacketSize;
 	}
@@ -81,22 +82,50 @@ public unsafe class NdisApi : IDisposable
 	/// <inheritdoc />
 	public virtual void Dispose()
 	{
-		if (_isDisposed)
+		if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
 			return;
 
-		_isDisposed = true;
-
-		// The driver writes to the fast i/o sections until the handle is closed, so close it before freeing any memory.
-		Handle.Dispose();
-		_pinnedManagedArrayAllocator.Dispose();
-
 		RetireFastIOSections();
+
+		Handle.Dispose();
+		ReleaseMemory();
+    }
+
+	/// <summary>
+	/// Sets the handle and keeps the memory of this instance until it is closed.
+	/// </summary>
+	/// <param name="handle">The handle.</param>
+	private void SetHandle(SafeFilterDriverHandle handle)
+	{
+		Handle = handle;
+
+		// An invalid handle is never released.
+		if (handle.IsInvalid)
+			return;
+
+		Interlocked.Increment(ref _memoryUsers);
+		handle.RunAfterRelease(ReleaseMemory);
+	}
+
+	/// <summary>
+	/// Frees the memory once this instance is disposed and all of its handles are closed.
+	/// </summary>
+	/// <remarks>
+	/// The driver writes to registered fast i/o sections until the native handle is closed, which can be later than <see cref="Dispose" />
+	/// if another thread still uses the handle. The pinned arrays are included, as these can be registered or in use by that thread as well.
+	/// </remarks>
+	private void ReleaseMemory()
+	{
+		if (Interlocked.Decrement(ref _memoryUsers) != 0)
+			return;
+
+		_pinnedManagedArrayAllocator.Dispose();
 
 		foreach (IntPtr retiredFastIOSection in _retiredFastIOSections)
 			Marshal.FreeHGlobal(retiredFastIOSection);
 
 		_retiredFastIOSections.Clear();
-    }
+	}
 
     /// <summary>
     /// Opens the filter driver.
@@ -150,21 +179,26 @@ public unsafe class NdisApi : IDisposable
 	/// Fast i/o sections belong to the closed handle and are no longer updated by the driver, call <see cref="InitializeFastIo(int, out Native.NdisApi.FAST_IO_SECTION*, out Native.NdisApi.FAST_IO_SECTION*)" /> again
 	/// to get new ones. The memory of the previous sections stays valid until this instance is disposed.
 	/// </remarks>
+	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
 	public void Reopen()
 	{
+		if (_isDisposed != 0)
+			throw new ObjectDisposedException(nameof(NdisApi));
+
 		if (_driverNameBytes == null || _driverNameBytes.Length == 0)
 			throw new Exception("Missing driver name.");
 
 		Close();
 		RetireFastIOSections();
 
-		Handle = Native.NdisApi.OpenFilterDriver(_driverNameBytes);
+		SetHandle(Native.NdisApi.OpenFilterDriver(_driverNameBytes));
 	}
 
 	/// <summary>
 	/// Gets the native version of the filter driver.
 	/// </summary>
-	/// <returns>The version in the format of <see cref="Native.NdisApi.NDISRD_VERSION" />.</returns>
+	/// <returns>The version in the format of <see cref="Native.NdisApi.NDISRD_VERSION" />, or <c>0xFFFFFFFF</c> if the driver is not loaded.</returns>
+	/// <remarks>Check <see cref="IsDriverLoaded" /> before comparing versions.</remarks>
 	public uint GetNativeVersion()
 	{
 		return Native.NdisApi.GetDriverVersion(Handle);
@@ -634,15 +668,16 @@ public unsafe class NdisApi : IDisposable
 		}
 
 		bool success = true;
+		int error = 0;
 		uint packetsSuccess = 0u;
 
 		if (adapterBufferCount > 0)
-			success = SendPacketsToAdaptersUnsorted(adapterBuffers, adapterBufferCount, ref packetsSuccess);
+			KeepFirstError(SendPacketsToAdaptersUnsorted(adapterBuffers, adapterBufferCount, ref packetsSuccess), ref success, ref error);
 
 		if (mstcpBufferCount > 0)
 		{
 			uint mstcpPacketsSuccess = 0u;
-			success = SendPacketsToMstcpUnsorted(mstcpBuffers, mstcpBufferCount, ref mstcpPacketsSuccess) & success;
+			KeepFirstError(SendPacketsToMstcpUnsorted(mstcpBuffers, mstcpBufferCount, ref mstcpPacketsSuccess), ref success, ref error);
 			packetsSuccess += mstcpPacketsSuccess;
 		}
 
@@ -651,7 +686,27 @@ public unsafe class NdisApi : IDisposable
 		arrayPool.Return(mstcpBuffers);
 		arrayPool.Return(adapterBuffers);
 
+		if (!success)
+			Kernel32.SetLastError(error);
+
 		return success;
+	}
+
+	/// <summary>
+	/// Adds the result of a native call, as a later successful call would otherwise clear the error of a failed one.
+	/// </summary>
+	/// <param name="result">The result of the native call.</param>
+	/// <param name="success">Set to <c>false</c> if the call failed.</param>
+	/// <param name="error">Set to the error of the call if it's the first that failed.</param>
+	private static void KeepFirstError(bool result, ref bool success, ref int error)
+	{
+		if (result)
+			return;
+
+		if (success)
+			error = Marshal.GetLastWin32Error();
+
+		success = false;
 	}
 
 	/// <summary>
@@ -659,6 +714,7 @@ public unsafe class NdisApi : IDisposable
 	/// </summary>
 	/// <param name="ethMRequest">The ether multiple request.</param>
 	/// <param name="packets">The optional packets.</param>
+	/// <remarks>Packets are sent in batches. The remaining batches are still sent after a failure, and the last error is the one of the first failure.</remarks>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPackets(Native.NdisApi.ETH_M_REQUEST* ethMRequest, Native.NdisApi.NDISRD_ETH_Packet[] packets = null)
 	{
@@ -669,12 +725,16 @@ public unsafe class NdisApi : IDisposable
 		lock (_lock)
 		{
 			bool success = true;
+			int error = 0;
 
 			for (int i = 0; i < packetsToSend.Length; i += EthMRequestPacketSize)
 			{
 				int count = Math.Min(EthMRequestPacketSize, packetsToSend.Length - i);
-				success = SendPackets(ethMRequest->hAdapterHandle, packetsToSend.Slice(i, count)) && success;
+				KeepFirstError(SendPackets(ethMRequest->hAdapterHandle, packetsToSend.Slice(i, count)), ref success, ref error);
 			}
+
+			if (!success)
+				Kernel32.SetLastError(error);
 
 			return success;
 		}
@@ -713,12 +773,16 @@ public unsafe class NdisApi : IDisposable
 		_ethPacketsToMstcp->dwPacketsNumber = _ethPacketsToMstcp->dwPacketsSuccess = mstcpPacketCount;
 
 		bool success = true;
+		int error = 0;
 
 		if (mstcpPacketCount > 0)
-			success = SendPacketsToMstcp(_ethPacketsToMstcp);
+			KeepFirstError(SendPacketsToMstcp(_ethPacketsToMstcp), ref success, ref error);
 
 		if (adapterPacketCount > 0)
-			success = SendPacketsToAdapter(_ethPacketsToAdapter) && success;
+			KeepFirstError(SendPacketsToAdapter(_ethPacketsToAdapter), ref success, ref error);
+
+		if (!success)
+			Kernel32.SetLastError(error);
 
 		return success;
 	}
@@ -895,7 +959,7 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
-	/// Detaches the current fast i/o sections, their memory is freed by <see cref="Dispose" />.
+	/// Detaches the current fast i/o sections, their memory is freed by <see cref="ReleaseMemory" />.
 	/// </summary>
 	private void RetireFastIOSections()
 	{

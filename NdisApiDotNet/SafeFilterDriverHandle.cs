@@ -7,6 +7,8 @@
 // </copyright>
 // ----------------------------------------------
 
+using System;
+using System.Collections.Generic;
 using System.Security;
 using Microsoft.Win32.SafeHandles;
 
@@ -15,6 +17,9 @@ namespace NdisApiDotNet;
 [SecurityCritical]
 public class SafeFilterDriverHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
+    private readonly List<Action> _releaseActions = new();
+    private bool _isReleased;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SafeFilterDriverHandle" /> class.
     /// </summary>
@@ -30,11 +35,37 @@ public class SafeFilterDriverHandle : SafeHandleZeroOrMinusOneIsInvalid
     public SafeFilterDriverHandle(bool ownsHandle) : base(ownsHandle)
     { }
 
+    /// <summary>
+    /// Runs the action once the native handle has been closed, or immediately if that already happened.
+    /// </summary>
+    /// <param name="action">The action.</param>
+    /// <remarks>Disposing this handle doesn't close the native handle while another thread still uses it.</remarks>
+    internal void RunAfterRelease(Action action)
+    {
+        lock (_releaseActions)
+        {
+            if (!_isReleased)
+            {
+                _releaseActions.Add(action);
+                return;
+            }
+        }
+
+        action();
+    }
+
     /// <inheritdoc />
     [SecurityCritical]
     protected override bool ReleaseHandle()
     {
         Native.NdisApi.CloseFilterDriver(handle);
+
+        lock (_releaseActions)
+            _isReleased = true;
+
+        foreach (Action action in _releaseActions)
+            action();
+
         return true;
     }
 }
