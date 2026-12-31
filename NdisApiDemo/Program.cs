@@ -54,6 +54,9 @@ public class Program
 					waitHandlesCollection.Add(resetEvent);
 					continue;
 				}
+
+				// Nothing will read the packets of this adapter, so don't leave it in tunnel mode.
+				filter.ResetAdapterMode(networkAdapter);
 			}
 
 			// Keep the adapters aligned with the wait handles.

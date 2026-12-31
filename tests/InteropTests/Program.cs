@@ -161,6 +161,22 @@ Run("zero multiple request", api =>
     }
 });
 
+Run("zero requests without a buffer", api =>
+{
+    unsafe
+    {
+        ETH_M_REQUEST* multiple = api.CreateEthMRequest(2);
+        multiple->EthPackets[0].Buffer = IntPtr.Zero;
+        multiple->EthPackets[1].GetIntermediateBuffer()->m_Length = 5;
+        api.ZeroObject(multiple);
+        AssertEqual(0u, multiple->EthPackets[1].GetIntermediateBuffer()->m_Length, "The length");
+
+        ETH_REQUEST* single = api.CreateEthRequest();
+        single->EthPacket.Buffer = IntPtr.Zero;
+        api.ZeroObject(single);
+    }
+});
+
 Run("fast i/o failure keeps registered sections", api =>
 {
     NativeStub.FailSection(2);

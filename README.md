@@ -16,6 +16,11 @@ This version matches ndisapi and the Windows Packet Filter driver **3.8.4**. Pla
 
 An `ndisapi.dll` older than 3.7.1 uses a smaller `STATIC_FILTER` and can't be combined with this version. Compare `NdisApi.GetNativeVersion()` with `Native.NdisApi.NDISRD_VERSION` to check the version of the loaded driver.
 
+### Upgrading to 3.8.4
+
+- **IPv4 filter addresses are now converted to network byte order**, which the driver expects. This affects `IP_SUBNET_V4` and `IP_RANGE_V4` when created from or assigned an `IPAddress`. If your code reverses the address as a workaround, remove that, as the filter would otherwise silently match the wrong addresses. Values written directly to `m_Ip`, `m_IpMask`, `m_StartIp` and `m_EndIp` are not converted.
+- `SetPacketFilterTable`, `GetPacketFilterTable` and `GetPacketFilterTableResetStats` throw if a table passed by value has more than one filter, see [Static Filters](#static-filters).
+
 ## Static Filters
 
 Pass filters as an array, or as a pointer to a table from `CreateStaticFilterTable`. A `STATIC_FILTER_TABLE` passed by value only holds a single filter, so larger tables are rejected.

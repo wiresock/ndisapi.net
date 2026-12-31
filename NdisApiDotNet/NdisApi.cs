@@ -799,6 +799,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSection">The resulting secondary fast i/o section.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
+	/// <remarks>
+	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
+	/// Call <see cref="Reopen" /> before trying again.
+	/// </remarks>
 	public bool InitializeFastIo(int numberOfPackets, out Native.NdisApi.FAST_IO_SECTION* fastIOSection, out Native.NdisApi.FAST_IO_SECTION* secondaryFastIOSection)
 	{
 		bool initialized = InitializeFastIo(numberOfPackets, 1, out fastIOSection, out Native.NdisApi.FAST_IO_SECTION*[] secondaryFastIOSections);
@@ -815,6 +819,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSections">The secondary fast i/o sections.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
+	/// <remarks>
+	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
+	/// Call <see cref="Reopen" /> before trying again.
+	/// </remarks>
 	public bool InitializeFastIo
 	(
 		int numberOfPackets,
@@ -1570,7 +1578,8 @@ public unsafe class NdisApi : IDisposable
 	{
 		request->hAdapterHandle = IntPtr.Zero;
 
-		Kernel32.RtlZeroMemory(request->EthPacket.Buffer, IntermediateBufferSize);
+		if (request->EthPacket.Buffer != IntPtr.Zero)
+			Kernel32.RtlZeroMemory(request->EthPacket.Buffer, IntermediateBufferSize);
 	}
 
 	/// <summary>
@@ -1584,7 +1593,10 @@ public unsafe class NdisApi : IDisposable
 
 		// Keep the number of packets and their buffer pointers, as the request can't be used or disposed without these.
 		foreach (Native.NdisApi.NDISRD_ETH_Packet packet in request->EthPackets)
-			Kernel32.RtlZeroMemory(packet.Buffer, IntermediateBufferSize);
+		{
+			if (packet.Buffer != IntPtr.Zero)
+				Kernel32.RtlZeroMemory(packet.Buffer, IntermediateBufferSize);
+		}
 	}
 
 	/// <summary>
