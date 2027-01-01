@@ -43,7 +43,7 @@ public unsafe class NdisApi : IDisposable
 	private readonly PinnedManagedArrayAllocator<byte> _pinnedManagedArrayAllocator;
 	private Native.NdisApi.FAST_IO_SECTION* _fastIOSection;
 	private int _fastIOSectionNumberOfPackets;
-	private bool _isDisposed;
+	private volatile bool _isDisposed;
 	private int _memoryUsers = 1;
 	private Native.NdisApi.FAST_IO_SECTION*[] _secondaryFastIOSections;
 
@@ -141,7 +141,7 @@ public unsafe class NdisApi : IDisposable
 	/// Keeps the memory of this instance until the result is disposed, also if another thread disposes this instance meanwhile.
 	/// </summary>
 	/// <returns>The <see cref="MemoryUser" />.</returns>
-	/// <exception cref="ObjectDisposedException">The memory is already freed.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
 	private MemoryUser UseMemory()
 	{
 		return TryAddMemoryUser() ? new MemoryUser(this) : throw new ObjectDisposedException(nameof(NdisApi));
@@ -150,12 +150,13 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Adds a user of the memory, which has to call <see cref="ReleaseMemory" />.
 	/// </summary>
-	/// <returns><c>true</c> if added, <c>false</c> if the memory is already freed.</returns>
+	/// <returns><c>true</c> if added, <c>false</c> if this instance is disposed.</returns>
+	/// <remarks>The existing users keep the memory after disposing. New ones are refused, as the memory would never be freed if these keep overlapping.</remarks>
 	private bool TryAddMemoryUser()
 	{
 		int memoryUsers = Volatile.Read(ref _memoryUsers);
 
-		while (memoryUsers != 0)
+		while (memoryUsers != 0 && !_isDisposed)
 		{
 			int previousMemoryUsers = Interlocked.CompareExchange(ref _memoryUsers, memoryUsers + 1, memoryUsers);
 			if (previousMemoryUsers == memoryUsers)
@@ -1739,7 +1740,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="request">The request.</param>
 	public void DisposeObject(Native.NdisApi.ETH_REQUEST* request)
 	{
-		// The request itself is read below, which isn't possible anymore if all memory is already freed.
+		// The request itself is read below, which isn't possible anymore once the memory is freed. Disposing this instance frees the request as well.
 		if (!TryAddMemoryUser())
 			return;
 
@@ -1755,7 +1756,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="request">The request.</param>
 	public void DisposeObject(Native.NdisApi.ETH_M_REQUEST* request)
 	{
-		// The request itself is read below, which isn't possible anymore if all memory is already freed.
+		// The request itself is read below, which isn't possible anymore once the memory is freed. Disposing this instance frees the request as well.
 		if (!TryAddMemoryUser())
 			return;
 

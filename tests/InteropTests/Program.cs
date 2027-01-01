@@ -427,6 +427,35 @@ Run("dispose while sending unsorted packets", api =>
     AssertMemoryIsKept(api, () => Assert(api.SendPacketsUnsorted([buffer], 1, out _), "Sending failed."));
 });
 
+Run("create after dispose while the memory is in use", api =>
+{
+    IntPtr single, multiple;
+    unsafe
+    {
+        single = (IntPtr)api.CreateEthRequest();
+        multiple = (IntPtr)api.CreateEthMRequest(1);
+    }
+    api.SetPacketFilterTable([Filter(1)]);
+
+    // The paused call still uses the memory. If others could start using it as well, it might never be freed.
+    RunDuringNativeCall(() => api.GetPacketFilters(out _), () =>
+    {
+        api.Dispose();
+        unsafe
+        {
+            AssertThrows<ObjectDisposedException>(() => api.CreateEthRequest());
+            AssertThrows<ObjectDisposedException>(() => api.CreateEthMRequest(1));
+            AssertThrows<ObjectDisposedException>(() => api.CreateStaticFilterTable(1));
+            AssertThrows<ObjectDisposedException>(() => api.CreatePacketOidData(1, [1]));
+            AssertThrows<ObjectDisposedException>(() => api.CloneObject((ETH_REQUEST*)single));
+            AssertThrows<ObjectDisposedException>(() => api.CloneObject((ETH_M_REQUEST*)multiple));
+        }
+        Assert(IsPinned(api, single) && IsPinned(api, multiple), "The memory was freed while it was still in use.");
+    }, true);
+
+    Assert(!IsPinned(api, single) && !IsPinned(api, multiple), "The memory was not freed.");
+});
+
 Run("freed memory after dispose", api =>
 {
     unsafe
