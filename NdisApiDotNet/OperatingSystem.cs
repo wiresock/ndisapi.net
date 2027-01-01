@@ -7,6 +7,8 @@
 // </copyright>
 // ----------------------------------------------
 
+using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using NdisApiDotNet.Native;
 
@@ -52,6 +54,18 @@ internal static class OperatingSystem
 	{
 		NtDll.OSVERSIONINFOEX osVersionInfoEx = GetVersion();
 		return osVersionInfoEx.dwMajorVersion > 10 || osVersionInfoEx is { dwMajorVersion: 10, dwBuildNumber: >= 16299 };
+	}
+
+	/// <summary>
+	/// Gets the system directory with the files of the OS architecture.
+	/// </summary>
+	/// <returns>The path. Only use this to open files: for 32-bit processes on 64-bit Windows, this folder doesn't exist for other processes.</returns>
+	public static string GetNativeSystemDirectory()
+	{
+		// Windows redirects System32 to SysWOW64 for 32-bit processes, which doesn't contain the drivers and netcfg.exe.
+		return Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess
+			? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysnative")
+			: Environment.SystemDirectory;
 	}
 
 	/// <summary>

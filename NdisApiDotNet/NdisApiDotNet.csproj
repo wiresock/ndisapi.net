@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TargetFrameworks>net472;net6.0;net7.0;net8.0</TargetFrameworks>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version>3.8.4</Version>
     <Company>NT Kernel</Company>
     <Authors>NT Kernel</Authors>
     <Description>Windows Packet Filter's NdisApi for .NET.</Description>

@@ -35,6 +35,16 @@ public static partial class NdisApi
         /// <summary>
         /// Match packet against transport layer filter.
         /// </summary>
-        TRANSPORT_LAYER_VALID = 0x00000004
+        TRANSPORT_LAYER_VALID = 0x00000004,
+
+        /// <summary>
+        /// <see cref="STATIC_FILTER.m_ulProcessId" /> is valid.
+        /// </summary>
+        PROCESS_ID_VALID = 0x00000008,
+
+        /// <summary>
+        /// <see cref="STATIC_FILTER.m_ulUniqueFilterId" /> is valid.
+        /// </summary>
+        FILTER_ID_VALID = 0x00000010
     }
 }

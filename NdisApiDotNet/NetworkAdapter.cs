@@ -9,6 +9,7 @@
 
 using System;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -208,21 +209,16 @@ public class NetworkAdapter : IEquatable<NetworkAdapter>
     {
         fixed (byte* adapterNamePtr = &adapterNameBytes[nameStart])
         {
-            byte[] friendlyNameBytes = new byte[Native.NdisApi.ADAPTER_NAME_SIZE];
+            byte[] friendlyNameBytes = new byte[Native.NdisApi.ADAPTER_NAME_SIZE + 1]; // Always null-terminated.
             string friendlyName = null;
 
             fixed (byte* friendlyNameFixedBytes = friendlyNameBytes)
             {
                 // Windows 2000 and up.
-                if (Native.NdisApi.ConvertWindows2000AdapterName(adapterNamePtr, friendlyNameFixedBytes, (uint)friendlyNameBytes.Length))
+                if (Native.NdisApi.ConvertWindows2000AdapterName(adapterNamePtr, friendlyNameFixedBytes, Native.NdisApi.ADAPTER_NAME_SIZE))
                 {
-                    int indexOfZero = 0;
-                    while (indexOfZero < 256 && friendlyNameBytes[indexOfZero] != 0)
-                    {
-                        ++indexOfZero;
-                    }
-
-                    friendlyName = Encoding.Default.GetString(friendlyNameBytes, 0, indexOfZero);
+                    // The name uses the ANSI code page, which Encoding.Default only is on .NET Framework.
+                    friendlyName = Marshal.PtrToStringAnsi((IntPtr)friendlyNameFixedBytes);
                 }
             }
 

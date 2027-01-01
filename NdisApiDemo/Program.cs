@@ -52,12 +52,15 @@ public class Program
 					Console.WriteLine($"Added {networkAdapter.FriendlyName} - {networkAdapter.Handle}.");
 
 					waitHandlesCollection.Add(resetEvent);
+					continue;
 				}
+
+				// Nothing will read the packets of this adapter, so don't leave it in tunnel mode.
+				filter.ResetAdapterMode(networkAdapter);
 			}
-			else
-			{
-				networkAdapters.RemoveAt(i--);
-			}
+
+			// Keep the adapters aligned with the wait handles.
+			networkAdapters.RemoveAt(i--);
 		}
 
 		AutoResetEvent[] waitHandlesAutoResetEvents = waitHandlesCollection.Cast<AutoResetEvent>().ToArray();

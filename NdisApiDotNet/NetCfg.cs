@@ -45,8 +45,9 @@ internal static class NetCfg
 	{
 		try
 		{
+			// The path to start netcfg.exe only exists for this process, so don't use it as the working directory of netcfg.exe.
 			string workingDirectory = Environment.SystemDirectory;
-			string path = Path.Combine(workingDirectory, "netcfg.exe");
+			string path = Path.Combine(OperatingSystem.GetNativeSystemDirectory(), "netcfg.exe");
 
 			var process = new Process
 			{
