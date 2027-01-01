@@ -858,9 +858,14 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="fastIOSection">The fast i/o section.</param>
 	/// <param name="size">The size.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool InitializeFastIo(Native.NdisApi.FAST_IO_SECTION* fastIOSection, uint size)
 	{
-		return Native.NdisApi.InitializeFastIo(Handle, fastIOSection, size);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.InitializeFastIo(Handle, fastIOSection, size);
+		}
 	}
 
 	/// <summary>
@@ -869,9 +874,14 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="fastIOSection">The fast i/o section.</param>
 	/// <param name="size">The size.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool AddSecondaryFastIo(Native.NdisApi.FAST_IO_SECTION* fastIOSection, uint size)
 	{
-		return Native.NdisApi.AddSecondaryFastIo(Handle, fastIOSection, size);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.AddSecondaryFastIo(Handle, fastIOSection, size);
+		}
 	}
 
 	/// <summary>
@@ -920,13 +930,8 @@ public unsafe class NdisApi : IDisposable
 
 		lock (_lifecycleLock)
 		{
-			if (_isDisposed)
-				throw new ObjectDisposedException(nameof(NdisApi));
-
-			// The handle can also be closed directly, without detaching the current sections. If another thread still uses it, the driver accepts
-			// new sections but drops these once that thread is done.
-			if (Handle.IsClosing)
-				throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it before initializing fast i/o.");
+			// Also checked before returning the current sections, as closing the handle directly doesn't detach these.
+			ThrowIfClosed();
 
 			if (_fastIOSection != null)
 			{
@@ -986,6 +991,19 @@ public unsafe class NdisApi : IDisposable
 		_fastIOSectionMemory.Remove(pointer);
 		Marshal.FreeHGlobal(pointer);
 		return null;
+	}
+
+	/// <summary>
+	/// Throws if fast i/o sections can't be registered anymore. Call this with <see cref="_lifecycleLock" /> held.
+	/// </summary>
+	/// <remarks>If another thread still uses a closed handle, the driver accepts new sections but drops these once that thread is done.</remarks>
+	private void ThrowIfClosed()
+	{
+		if (_isDisposed)
+			throw new ObjectDisposedException(nameof(NdisApi));
+
+		if (Handle.IsClosing)
+			throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it before using fast i/o.");
 	}
 
 	/// <summary>

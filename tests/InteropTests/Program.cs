@@ -258,13 +258,7 @@ foreach (bool closeHandle in new[] { false, true })
         else
             api.Close();
         AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
-        AssertThrows<ObjectDisposedException>(() =>
-        {
-            unsafe
-            {
-                api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _);
-            }
-        });
+        AssertFastIoIsRejected(api);
         Assert(NativeStub.IsAllocated(before), "The section was freed before disposing.");
 
         api.Reopen();
@@ -286,13 +280,7 @@ foreach (bool closeHandle in new[] { false, true })
             else
                 api.Close();
             AssertEqual(1, NativeStub.OpenHandles(), "Open handles during the call");
-            AssertThrows<ObjectDisposedException>(() =>
-            {
-                unsafe
-                {
-                    api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _);
-                }
-            });
+            AssertFastIoIsRejected(api);
             AssertEqual(0, NativeStub.Sections(), "Registered sections during the call");
         }, true);
         AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
@@ -440,6 +428,17 @@ static STATIC_FILTER Filter(ulong id)
     filter.m_NetworkFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.IPV4;
     filter.m_NetworkFilter.m_IPv4.m_DestAddress.m_IpSubnet = new IP_SUBNET_V4(new IPAddress([10, 0, 0, (byte)id]), IPAddress.Broadcast);
     return filter;
+}
+
+// Checks each public method that registers sections.
+static unsafe void AssertFastIoIsRejected(NdisApi api)
+{
+    AssertThrows<ObjectDisposedException>(() => api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _));
+    AssertThrows<ObjectDisposedException>(() => api.InitializeFastIo(4, 2, out FAST_IO_SECTION* _, out FAST_IO_SECTION*[] _));
+
+    IntPtr section = (IntPtr)api.CreateFastIOSection(1);
+    AssertThrows<ObjectDisposedException>(() => api.InitializeFastIo((FAST_IO_SECTION*)section, (uint)FAST_IO_SECTION.SizeOfHeader));
+    AssertThrows<ObjectDisposedException>(() => api.AddSecondaryFastIo((FAST_IO_SECTION*)section, (uint)FAST_IO_SECTION.SizeOfHeader));
 }
 
 // Pauses the first action inside its native call and starts the second action meanwhile.
