@@ -289,7 +289,8 @@ public unsafe class NdisApi : IDisposable
 			}
 		}
 
-		return foundPath != null && NetCfg.Install(Path.Combine(foundPath, infFileName), componentId);
+		// netcfg.exe runs in another working directory, so it can't find the file with a relative path.
+		return foundPath != null && NetCfg.Install(Path.GetFullPath(Path.Combine(foundPath, infFileName)), componentId);
 
 		static bool IsArm64()
 		{
