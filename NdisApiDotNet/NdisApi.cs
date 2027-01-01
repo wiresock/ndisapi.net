@@ -176,10 +176,17 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Closes the filter driver.
 	/// </summary>
+	/// <remarks>
+	/// Fast i/o sections belong to the closed handle and are no longer updated by the driver. The memory of these sections stays valid until
+	/// this instance is disposed. Call <see cref="Reopen" /> before initializing fast i/o again.
+	/// </remarks>
 	public void Close()
 	{
 		lock (_lifecycleLock)
+		{
+			DetachFastIOSections();
 			Handle.Close();
+		}
 	}
 
 	/// <summary>
@@ -201,7 +208,6 @@ public unsafe class NdisApi : IDisposable
 				throw new Exception("Missing driver name.");
 
 			Close();
-			DetachFastIOSections();
 
 			SetHandle(Native.NdisApi.OpenFilterDriver(_driverNameBytes));
 		}
@@ -876,7 +882,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSection">The resulting secondary fast i/o section.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
-	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	/// <remarks>
 	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
 	/// Call <see cref="Reopen" /> before trying again.
@@ -897,7 +903,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSections">The secondary fast i/o sections.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
-	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	/// <remarks>
 	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
 	/// Call <see cref="Reopen" /> before trying again.
@@ -916,6 +922,10 @@ public unsafe class NdisApi : IDisposable
 		{
 			if (_isDisposed)
 				throw new ObjectDisposedException(nameof(NdisApi));
+
+			// Checked before returning the current sections, as the handle can also be closed directly.
+			if (Handle.IsClosed)
+				throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it before initializing fast i/o.");
 
 			if (_fastIOSection != null)
 			{

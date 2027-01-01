@@ -242,6 +242,41 @@ Run("fast i/o after reopen", api =>
     Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
 });
 
+foreach (bool closeHandle in new[] { false, true })
+{
+    Run($"fast i/o after closing the {(closeHandle ? "handle" : "driver")}", api =>
+    {
+        IntPtr before;
+        unsafe
+        {
+            Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* section, out _), "Initializing failed.");
+            before = (IntPtr)section;
+        }
+
+        if (closeHandle)
+            api.Handle.Close();
+        else
+            api.Close();
+        AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+        AssertThrows<ObjectDisposedException>(() =>
+        {
+            unsafe
+            {
+                api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _);
+            }
+        });
+        Assert(NativeStub.IsAllocated(before), "The section was freed before disposing.");
+
+        api.Reopen();
+        unsafe
+        {
+            Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* after, out _), "Initializing after reopening failed.");
+            Assert(before != (IntPtr)after, "The unregistered section was returned.");
+        }
+        AssertEqual(2, NativeStub.Sections(), "Registered sections");
+    });
+}
+
 Run("dispose while the handle is in use", api =>
 {
     IntPtr section, secondarySection, pinned;
