@@ -34,12 +34,16 @@ public unsafe class NdisApi : IDisposable
 	private readonly byte[] _driverNameBytes;
 	private readonly Native.NdisApi.ETH_M_REQUEST* _ethPacketsToAdapter;
 	private readonly Native.NdisApi.ETH_M_REQUEST* _ethPacketsToMstcp;
+	private readonly List<IntPtr> _fastIOSectionMemory = new();
+
+	// Held while the handle or the fast i/o sections change. This can wait for the driver, so never take it in ReleaseMemory: that runs on
+	// whichever thread stops using the handle last.
+	private readonly object _lifecycleLock = new();
 	private readonly object _lock = new();
 	private readonly PinnedManagedArrayAllocator<byte> _pinnedManagedArrayAllocator;
-	private readonly List<IntPtr> _retiredFastIOSections = new();
 	private Native.NdisApi.FAST_IO_SECTION* _fastIOSection;
 	private int _fastIOSectionNumberOfPackets;
-	private int _isDisposed;
+	private bool _isDisposed;
 	private int _memoryUsers = 1;
 	private Native.NdisApi.FAST_IO_SECTION*[] _secondaryFastIOSections;
 
@@ -82,14 +86,19 @@ public unsafe class NdisApi : IDisposable
 	/// <inheritdoc />
 	public virtual void Dispose()
 	{
-		if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
-			return;
+		lock (_lifecycleLock)
+		{
+			if (_isDisposed)
+				return;
 
-		RetireFastIOSections();
+			_isDisposed = true;
 
-		Handle.Dispose();
-		ReleaseMemory();
-    }
+			DetachFastIOSections();
+
+			Handle.Dispose();
+			ReleaseMemory();
+		}
+	}
 
 	/// <summary>
 	/// Sets the handle and keeps the memory of this instance until it is closed.
@@ -121,10 +130,10 @@ public unsafe class NdisApi : IDisposable
 
 		_pinnedManagedArrayAllocator.Dispose();
 
-		foreach (IntPtr retiredFastIOSection in _retiredFastIOSections)
-			Marshal.FreeHGlobal(retiredFastIOSection);
+		foreach (IntPtr fastIOSection in _fastIOSectionMemory)
+			Marshal.FreeHGlobal(fastIOSection);
 
-		_retiredFastIOSections.Clear();
+		_fastIOSectionMemory.Clear();
 	}
 
     /// <summary>
@@ -169,7 +178,8 @@ public unsafe class NdisApi : IDisposable
 	/// </summary>
 	public void Close()
 	{
-		Handle.Close();
+		lock (_lifecycleLock)
+			Handle.Close();
 	}
 
 	/// <summary>
@@ -182,16 +192,19 @@ public unsafe class NdisApi : IDisposable
 	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
 	public void Reopen()
 	{
-		if (_isDisposed != 0)
-			throw new ObjectDisposedException(nameof(NdisApi));
+		lock (_lifecycleLock)
+		{
+			if (_isDisposed)
+				throw new ObjectDisposedException(nameof(NdisApi));
 
-		if (_driverNameBytes == null || _driverNameBytes.Length == 0)
-			throw new Exception("Missing driver name.");
+			if (_driverNameBytes == null || _driverNameBytes.Length == 0)
+				throw new Exception("Missing driver name.");
 
-		Close();
-		RetireFastIOSections();
+			Close();
+			DetachFastIOSections();
 
-		SetHandle(Native.NdisApi.OpenFilterDriver(_driverNameBytes));
+			SetHandle(Native.NdisApi.OpenFilterDriver(_driverNameBytes));
+		}
 	}
 
 	/// <summary>
@@ -863,6 +876,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSection">The resulting secondary fast i/o section.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
 	/// <remarks>
 	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
 	/// Call <see cref="Reopen" /> before trying again.
@@ -883,6 +897,7 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="secondaryFastIOSections">The secondary fast i/o sections.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">Cannot reinitialize fast i/o, you need to create a new instance.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed.</exception>
 	/// <remarks>
 	/// If this fails, some sections can still be registered with the driver, which only releases these when the handle is closed.
 	/// Call <see cref="Reopen" /> before trying again.
@@ -897,80 +912,76 @@ public unsafe class NdisApi : IDisposable
 		if (numberOfSecondaryFastIOSections is < 1 or > 15)
 			throw new ArgumentException("The number of secondary fast i/o sections must be between 1 and 15.");
 
-		if (_fastIOSection != null)
+		lock (_lifecycleLock)
 		{
-			if (_fastIOSectionNumberOfPackets != numberOfPackets || _secondaryFastIOSections.Length != numberOfSecondaryFastIOSections)
-				throw new ArgumentException("Cannot reinitialize fast i/o, you need to create a new instance.");
+			if (_isDisposed)
+				throw new ObjectDisposedException(nameof(NdisApi));
 
-			fastIOSection = _fastIOSection;
-			secondaryFastIOSections = _secondaryFastIOSections;
-			return true;
-		}
+			if (_fastIOSection != null)
+			{
+				if (_fastIOSectionNumberOfPackets != numberOfPackets || _secondaryFastIOSections.Length != numberOfSecondaryFastIOSections)
+					throw new ArgumentException("Cannot reinitialize fast i/o, you need to create a new instance.");
 
-		uint fastIOSize = (uint)(Native.NdisApi.FAST_IO_SECTION.SizeOfHeader + (IntermediateBufferSize * numberOfPackets));
+				fastIOSection = _fastIOSection;
+				secondaryFastIOSections = _secondaryFastIOSections;
+				return true;
+			}
 
-		IntPtr fastIOSectionPointer = Marshal.AllocHGlobal((int)fastIOSize);
-		Kernel32.RtlZeroMemory(fastIOSectionPointer, (int)fastIOSize); // This must be set to zero.
+			fastIOSection = null;
+			secondaryFastIOSections = null;
 
-		fastIOSection = (Native.NdisApi.FAST_IO_SECTION*)fastIOSectionPointer;
+			Native.NdisApi.FAST_IO_SECTION* registeredSection = RegisterFastIOSection(numberOfPackets, false);
+			if (registeredSection == null)
+				return false;
 
-		if (InitializeFastIo(fastIOSection, fastIOSize))
-		{
-			secondaryFastIOSections = new Native.NdisApi.FAST_IO_SECTION*[numberOfSecondaryFastIOSections];
+			var registeredSecondarySections = new Native.NdisApi.FAST_IO_SECTION*[numberOfSecondaryFastIOSections];
 
 			for (int i = 0; i < numberOfSecondaryFastIOSections; i++)
 			{
-				IntPtr secondaryFastIOSectionPointer = Marshal.AllocHGlobal((int)fastIOSize);
-				Kernel32.RtlZeroMemory(secondaryFastIOSectionPointer, (int)fastIOSize); // This must be set to zero.
-
-				var secondaryFastIOSection = (Native.NdisApi.FAST_IO_SECTION*)secondaryFastIOSectionPointer;
-
-				if (AddSecondaryFastIo(secondaryFastIOSection, fastIOSize))
-				{
-					secondaryFastIOSections[i] = secondaryFastIOSection;
-				}
-				else
-				{
-					Marshal.FreeHGlobal(secondaryFastIOSectionPointer);
-
-					// The driver can't unregister sections and keeps writing to these until the handle is closed, so these can't be freed yet.
-					_retiredFastIOSections.Add(fastIOSectionPointer);
-
-					for (int j = 0; j < i; j++)
-						_retiredFastIOSections.Add((IntPtr)secondaryFastIOSections[j]);
-
-					fastIOSection = null;
-					secondaryFastIOSections = null;
+				registeredSecondarySections[i] = RegisterFastIOSection(numberOfPackets, true);
+				if (registeredSecondarySections[i] == null)
 					return false;
-				}
 			}
 
-			_fastIOSection = fastIOSection;
-			_secondaryFastIOSections = secondaryFastIOSections;
+			_fastIOSection = fastIOSection = registeredSection;
+			_secondaryFastIOSections = secondaryFastIOSections = registeredSecondarySections;
 			_fastIOSectionNumberOfPackets = numberOfPackets;
 			return true;
 		}
+	}
 
-		Marshal.FreeHGlobal(fastIOSectionPointer);
+	/// <summary>
+	/// Allocates a fast i/o section and registers it with the driver.
+	/// </summary>
+	/// <param name="numberOfPackets">The number of packets.</param>
+	/// <param name="isSecondary">If set to <c>true</c>, registers a secondary section.</param>
+	/// <returns>The section, or <c>null</c> if the driver didn't accept it.</returns>
+	/// <remarks>
+	/// The driver can't unregister sections and keeps writing to these until the handle is closed, so a registered section is only freed by
+	/// <see cref="ReleaseMemory" />, also if initializing fails later on.
+	/// </remarks>
+	private Native.NdisApi.FAST_IO_SECTION* RegisterFastIOSection(int numberOfPackets, bool isSecondary)
+	{
+		uint size = (uint)(Native.NdisApi.FAST_IO_SECTION.SizeOfHeader + (IntermediateBufferSize * numberOfPackets));
 
-		fastIOSection = null;
-		secondaryFastIOSections = null;
-		return false;
+		IntPtr pointer = Marshal.AllocHGlobal((int)size);
+		_fastIOSectionMemory.Add(pointer);
+		Kernel32.RtlZeroMemory(pointer, (int)size); // This must be set to zero.
+
+		var section = (Native.NdisApi.FAST_IO_SECTION*)pointer;
+		if (isSecondary ? AddSecondaryFastIo(section, size) : InitializeFastIo(section, size))
+			return section;
+
+		_fastIOSectionMemory.Remove(pointer);
+		Marshal.FreeHGlobal(pointer);
+		return null;
 	}
 
 	/// <summary>
 	/// Detaches the current fast i/o sections, their memory is freed by <see cref="ReleaseMemory" />.
 	/// </summary>
-	private void RetireFastIOSections()
+	private void DetachFastIOSections()
 	{
-		if (_fastIOSection == null)
-			return;
-
-		_retiredFastIOSections.Add((IntPtr)_fastIOSection);
-
-		foreach (Native.NdisApi.FAST_IO_SECTION* secondaryFastIOSection in _secondaryFastIOSections)
-			_retiredFastIOSections.Add((IntPtr)secondaryFastIOSection);
-
 		_fastIOSection = null;
 		_fastIOSectionNumberOfPackets = 0;
 		_secondaryFastIOSections = null;
