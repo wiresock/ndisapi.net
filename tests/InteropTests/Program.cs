@@ -486,6 +486,23 @@ Run("freed memory after dispose", api =>
     }
 });
 
+Run("oid data by reference after dispose", api =>
+{
+    unsafe
+    {
+        byte[] array = api.GetPinnedArray((IntPtr)api.CreatePacketOidData(1, [1]));
+        api.Dispose();
+
+        // Stands in for memory that is used for something else once it's freed, which isn't a valid length.
+        array.AsSpan().Fill(0xFF);
+        fixed (byte* pointer = array)
+        {
+            IntPtr address = (IntPtr)pointer;
+            AssertThrows<ObjectDisposedException>(() => api.NdisrdRequest(ref *(PACKET_OID_DATA*)address, false));
+        }
+    }
+});
+
 Run("reopen after dispose", api =>
 {
     api.Reopen();

@@ -896,8 +896,12 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="set">If set to <c>true</c>, sets the packet oid data.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	/// <exception cref="ArgumentException">The length is larger than the structure, use <see cref="CreatePacketOidData" /> instead.</exception>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool NdisrdRequest(ref Native.NdisApi.PACKET_OID_DATA packetOidData, bool set)
 	{
+		// The length is checked before the native call.
+		using MemoryUser memoryUser = UseMemory();
+
 		return Native.NdisApi.NdisrdRequest(Handle, ref packetOidData, set);
 	}
 
