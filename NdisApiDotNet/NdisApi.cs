@@ -1548,6 +1548,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.INTERMEDIATE_BUFFER" />.</returns>
 	public Native.NdisApi.INTERMEDIATE_BUFFER* CreateIntermediateBuffer()
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		return (Native.NdisApi.INTERMEDIATE_BUFFER*)_pinnedManagedArrayAllocator.AllocateArray(IntermediateBufferSize);
 	}
 
@@ -1601,6 +1603,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.FAST_IO_SECTION" />.</returns>
 	public Native.NdisApi.FAST_IO_SECTION* CreateFastIOSection(uint intermediateBufferCount)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		return (Native.NdisApi.FAST_IO_SECTION*)_pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.FAST_IO_SECTION_HEADER.Size + (int)(intermediateBufferCount * IntermediateBufferSize));
 	}
 

@@ -443,6 +443,8 @@ Run("create after dispose while the memory is in use", api =>
         api.Dispose();
         unsafe
         {
+            AssertThrows<ObjectDisposedException>(() => api.CreateIntermediateBuffer());
+            AssertThrows<ObjectDisposedException>(() => api.CreateFastIOSection(1));
             AssertThrows<ObjectDisposedException>(() => api.CreateEthRequest());
             AssertThrows<ObjectDisposedException>(() => api.CreateEthMRequest(1));
             AssertThrows<ObjectDisposedException>(() => api.CreateStaticFilterTable(1));
