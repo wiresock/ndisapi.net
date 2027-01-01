@@ -165,7 +165,7 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Version" />.</returns>
 	public Version GetVersion(string fileName = "ndisrd")
 	{
-		string filePath = Path.Combine(Environment.SystemDirectory, @"drivers\" + fileName + ".sys");
+		string filePath = GetDriverPath(fileName);
         if (File.Exists(filePath))
         {
             var fileVersionInfo = FileVersionInfo.GetVersionInfo(filePath);
@@ -192,8 +192,23 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><c>true</c> if the driver is installed; otherwise, <c>false</c>.</returns>
 	public bool IsDriverInstalled(string fileName = "ndisrd")
 	{
-		string filePath = Path.Combine(Environment.SystemDirectory, @"drivers\" + fileName + ".sys");
+		string filePath = GetDriverPath(fileName);
 		return File.Exists(filePath);
+	}
+
+	/// <summary>
+	/// Gets the path of the driver file.
+	/// </summary>
+	/// <param name="fileName">Name of the file.</param>
+	/// <returns>The path.</returns>
+	private static string GetDriverPath(string fileName)
+	{
+		// Windows redirects System32 to SysWOW64 for 32-bit processes, which doesn't contain the drivers. Sysnative only exists for these processes.
+		string systemDirectory = Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess
+			? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysnative")
+			: Environment.SystemDirectory;
+
+		return Path.Combine(systemDirectory, "drivers", fileName + ".sys");
 	}
 
 	/// <summary>
