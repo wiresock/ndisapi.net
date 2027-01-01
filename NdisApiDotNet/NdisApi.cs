@@ -203,12 +203,7 @@ public unsafe class NdisApi : IDisposable
 	/// <returns>The path.</returns>
 	private static string GetDriverPath(string fileName)
 	{
-		// Windows redirects System32 to SysWOW64 for 32-bit processes, which doesn't contain the drivers. Sysnative only exists for these processes.
-		string systemDirectory = Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess
-			? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysnative")
-			: Environment.SystemDirectory;
-
-		return Path.Combine(systemDirectory, "drivers", fileName + ".sys");
+		return Path.Combine(OperatingSystem.GetNativeSystemDirectory(), "drivers", fileName + ".sys");
 	}
 
 	/// <summary>
