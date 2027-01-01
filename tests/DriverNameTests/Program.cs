@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -98,6 +99,33 @@ foreach (long invalidHandle in new long[] { 0, -1 })
         }
     });
 }
+
+Run("driver file name", () =>
+{
+    using NdisApi api = NdisApi.Open();
+    Assert(api.IsDriverInstalled("ndis"), "A driver of Windows was not found.");
+    Assert(!api.IsDriverInstalled("ndisapi-missing-driver"), "A missing driver was found.");
+});
+
+Run("driver file path", () =>
+{
+    // Any file with a version will do, it only has to exist outside of the drivers directory.
+    string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+    File.Copy(typeof(NdisApi).Assembly.Location, path + ".sys");
+    try
+    {
+        using NdisApi api = NdisApi.Open();
+        foreach (string name in new[] { path, path.Replace('\\', '/'), path.Substring(2), @"..\drivers\ndis", "../drivers/ndis", "C:ndis" })
+        {
+            Assert(!api.IsDriverInstalled(name), $"{name} was reported as an installed driver.");
+            Assert(api.GetVersion(name) == new Version(0, 0, 0, 0), $"The version of {name} was returned.");
+        }
+    }
+    finally
+    {
+        File.Delete(path + ".sys");
+    }
+});
 
 Console.WriteLine($"{tests - failures}/{tests} tests passed.");
 return failures == 0 ? 0 : 1;

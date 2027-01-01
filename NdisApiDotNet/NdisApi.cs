@@ -161,8 +161,8 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Gets the version of the filter driver.
 	/// </summary>
-	/// <param name="fileName">Name of the file.</param>
-	/// <returns><see cref="Version" />.</returns>
+	/// <param name="fileName">Name of the driver file in the system drivers directory, without path and extension.</param>
+	/// <returns>The <see cref="Version" />, or <c>0.0.0.0</c> if the driver is not installed.</returns>
 	public Version GetVersion(string fileName = "ndisrd")
 	{
 		string filePath = GetDriverPath(fileName);
@@ -188,7 +188,7 @@ public unsafe class NdisApi : IDisposable
 	/// <summary>
 	/// Determines whether the driver is installed.
 	/// </summary>
-	/// <param name="fileName">Name of the file.</param>
+	/// <param name="fileName">Name of the driver file in the system drivers directory, without path and extension.</param>
 	/// <returns><c>true</c> if the driver is installed; otherwise, <c>false</c>.</returns>
 	public bool IsDriverInstalled(string fileName = "ndisrd")
 	{
@@ -200,9 +200,13 @@ public unsafe class NdisApi : IDisposable
 	/// Gets the path of the driver file.
 	/// </summary>
 	/// <param name="fileName">Name of the file.</param>
-	/// <returns>The path.</returns>
+	/// <returns>The path, or <c>null</c> if <paramref name="fileName" /> isn't a bare file name.</returns>
 	private static string GetDriverPath(string fileName)
 	{
+		// Path.Combine drops the drivers directory if the last part is an absolute path. The invalid characters include the directory and volume separators.
+		if (fileName != null && fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+			return null;
+
 		return Path.Combine(OperatingSystem.GetNativeSystemDirectory(), "drivers", fileName + ".sys");
 	}
 
