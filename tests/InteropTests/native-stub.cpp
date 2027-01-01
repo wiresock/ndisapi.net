@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <vector>
 
 // Native layouts of ndisapi 3.8.4, include/Common.h. These are declared here
@@ -38,11 +39,13 @@ std::vector<STATIC_FILTER> filters;
 std::vector<BYTE> oid_data;
 std::vector<void*> to_adapter, to_mstcp;
 std::vector<void*> sections;
+std::map<void*, DWORD> section_sizes;
 int largest_batch = 0;
 int failing_section = -1;
 int open_handles = 0;
 int sends = 0;
 int failing_send = -1;
+HANDLE paused = nullptr, resume = nullptr;
 bool freed_registered_section = false;
 const char ansi_name[] = "Ethernet \xE4";
 
@@ -54,6 +57,12 @@ bool is_zeroed(const void* section, DWORD size)
     return true;
 }
 
+// Compares the size as well, as the address of a freed section can be reused for something else.
+bool is_allocated(void* section)
+{
+    return HeapValidate(GetProcessHeap(), 0, section) && HeapSize(GetProcessHeap(), 0, section) == section_sizes[section];
+}
+
 BOOL register_section(void* section, DWORD size)
 {
     if (static_cast<int>(sections.size()) == failing_section || !is_zeroed(section, size))
@@ -62,7 +71,19 @@ BOOL register_section(void* section, DWORD size)
         return FALSE;
     }
     sections.push_back(section);
+    section_sizes[section] = size;
     return TRUE;
+}
+
+// Blocks the next call once TestPause is set, until the test resumes it.
+void pause()
+{
+    if (!paused)
+        return;
+    HANDLE event = paused;
+    paused = nullptr;
+    SetEvent(event);
+    WaitForSingleObject(resume, 10000);
 }
 
 BOOL send_result()
@@ -91,10 +112,12 @@ EXPORT(void) TestReset()
     to_adapter.clear();
     to_mstcp.clear();
     sections.clear();
+    section_sizes.clear();
     largest_batch = 0;
     failing_section = -1;
     open_handles = 0;
     sends = 0;
+    paused = nullptr;
     failing_send = -1;
     freed_registered_section = false;
 }
@@ -121,11 +144,13 @@ EXPORT(void) TestFailSection(int index) { failing_section = index; }
 EXPORT(BOOL) TestFreedRegisteredSection() { return freed_registered_section; }
 
 EXPORT(void) TestFailSend(int index) { failing_send = index; }
+EXPORT(void) TestPause(HANDLE paused_event, HANDLE resume_event) { resume = resume_event; paused = paused_event; }
 EXPORT(int) TestOpenHandles() { return open_handles; }
-EXPORT(BOOL) TestIsAllocated(void* memory) { return HeapValidate(GetProcessHeap(), 0, memory); }
+EXPORT(BOOL) TestIsAllocated(void* section) { return is_allocated(section); }
 
 EXPORT(HANDLE) OpenFilterDriver(const void*)
 {
+    pause();
     ++open_handles;
     return reinterpret_cast<HANDLE>(0x1234);
 }
@@ -135,7 +160,7 @@ EXPORT(void) CloseFilterDriver(HANDLE)
     --open_handles;
     // The driver writes to the registered sections up to this point.
     for (size_t i = 0; i < sections.size(); ++i)
-        if (!HeapValidate(GetProcessHeap(), 0, sections[i]))
+        if (!is_allocated(sections[i]))
             freed_registered_section = true;
     sections.clear();
 }
@@ -229,7 +254,12 @@ EXPORT(BOOL) SendPacketsToMstcpUnsorted(HANDLE, void**, DWORD, DWORD*)
 }
 
 EXPORT(BOOL) InitializeFastIo(HANDLE, void* section, DWORD size) { return register_section(section, size); }
-EXPORT(BOOL) AddSecondaryFastIo(HANDLE, void* section, DWORD size) { return register_section(section, size); }
+
+EXPORT(BOOL) AddSecondaryFastIo(HANDLE, void* section, DWORD size)
+{
+    pause();
+    return register_section(section, size);
+}
 
 // ndisapi.dll returns names in the ANSI code page, which differs between systems.
 EXPORT(BOOL) ConvertWindows2000AdapterName(const char*, char* name, DWORD size)

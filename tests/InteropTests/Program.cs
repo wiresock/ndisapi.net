@@ -4,6 +4,9 @@ using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using NdisApiDotNet;
 using static NdisApiDotNet.Native.NdisApi;
 using NdisApi = NdisApiDotNet.NdisApi;
@@ -290,6 +293,51 @@ Run("reopen after dispose", api =>
     AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
 });
 
+Run("dispose while reopening", api =>
+{
+    RunDuringNativeCall(api.Reopen, api.Dispose);
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+    AssertThrows<ObjectDisposedException>(api.Reopen);
+});
+
+Run("dispose while initializing fast i/o", api =>
+{
+    IntPtr section = IntPtr.Zero, secondarySection = IntPtr.Zero;
+    RunDuringNativeCall(() =>
+    {
+        unsafe
+        {
+            Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* primary, out FAST_IO_SECTION* secondary), "Initializing failed.");
+            (section, secondarySection) = ((IntPtr)primary, (IntPtr)secondary);
+        }
+    }, api.Dispose);
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+    Assert(!NativeStub.FreedRegisteredSection(), "A registered section was freed before closing the driver.");
+    Assert(!NativeStub.IsAllocated(section) && !NativeStub.IsAllocated(secondarySection), "The sections were not freed.");
+    AssertThrows<ObjectDisposedException>(() =>
+    {
+        unsafe
+        {
+            api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _);
+        }
+    });
+});
+
+Run("release the previous handle while reopening", api =>
+{
+    // Releasing the previous handle closes it on this thread, which must not wait for the thread that is reopening.
+    SafeFilterDriverHandle handle = api.Handle;
+    bool added = false;
+    handle.DangerousAddRef(ref added);
+    RunDuringNativeCall(api.Reopen, () =>
+    {
+        handle.DangerousRelease();
+        AssertEqual(0, NativeStub.OpenHandles(), "Open handles while reopening");
+    }, true);
+    api.Dispose();
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+});
+
 Run("created fast i/o section is zeroed", api =>
 {
     unsafe
@@ -397,6 +445,22 @@ static STATIC_FILTER Filter(ulong id)
     return filter;
 }
 
+// Pauses the first action inside its native call and starts the second action meanwhile.
+static void RunDuringNativeCall(Action first, Action second, bool secondMustFinish = false)
+{
+    using ManualResetEvent paused = new(false), resume = new(false);
+    NativeStub.Pause(paused.SafeWaitHandle, resume.SafeWaitHandle);
+    Task firstTask = Task.Run(first);
+    Assert(paused.WaitOne(5000), "The native call was not reached.");
+
+    // The second action can have to wait for the first, so this continues after a while.
+    Task secondTask = Task.Run(second);
+    bool finished = Task.WaitAny([secondTask], secondMustFinish ? 5000 : 500) == 0;
+    resume.Set();
+    Assert(Task.WaitAll([firstTask, secondTask], 5000), "The actions are blocked.");
+    Assert(finished || !secondMustFinish, "The second action waited for the first.");
+}
+
 static int Offset<T>(string field) => (int)Marshal.OffsetOf<T>(field);
 
 static void AssertIds(params ulong[] ids)
@@ -478,6 +542,9 @@ internal static class NativeStub
 
     [DllImport("ndisapi.dll", EntryPoint = "TestFailSend")]
     internal static extern void FailSend(int index);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestPause")]
+    internal static extern void Pause(SafeWaitHandle paused, SafeWaitHandle resume);
 
     [DllImport("ndisapi.dll", EntryPoint = "TestOpenHandles")]
     internal static extern int OpenHandles();
