@@ -66,6 +66,11 @@ public static partial class NdisApi
         /// <summary>
         /// Gets the data.
         /// </summary>
+        /// <remarks>
+        /// This reads <see cref="Length" /> bytes. For more than <see cref="DataCapacity" /> bytes, call this through the pointer from
+        /// <see cref="NdisApiDotNet.NdisApi.CreatePacketOidData" />: a copy of the structure only contains the first <see cref="DataCapacity" /> bytes,
+        /// so this would return unrelated memory for the rest.
+        /// </remarks>
         /// <returns><see cref="byte" />s.</returns>
         public byte[] GetData()
         {
