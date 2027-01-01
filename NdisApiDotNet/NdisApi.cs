@@ -122,6 +122,7 @@ public unsafe class NdisApi : IDisposable
 	/// <remarks>
 	/// The driver writes to registered fast i/o sections until the native handle is closed, which can be later than <see cref="Dispose" />
 	/// if another thread still uses the handle. The pinned arrays are included, as these can be registered or in use by that thread as well.
+	/// Methods that use the memory outside of a native call have to keep it with <see cref="UseMemory" />, as the handle only protects the call itself.
 	/// </remarks>
 	private void ReleaseMemory()
 	{
@@ -134,6 +135,36 @@ public unsafe class NdisApi : IDisposable
 			Marshal.FreeHGlobal(fastIOSection);
 
 		_fastIOSectionMemory.Clear();
+	}
+
+	/// <summary>
+	/// Keeps the memory of this instance until the result is disposed, also if another thread disposes this instance meanwhile.
+	/// </summary>
+	/// <returns>The <see cref="MemoryUser" />.</returns>
+	/// <exception cref="ObjectDisposedException">The memory is already freed.</exception>
+	private MemoryUser UseMemory()
+	{
+		return TryAddMemoryUser() ? new MemoryUser(this) : throw new ObjectDisposedException(nameof(NdisApi));
+	}
+
+	/// <summary>
+	/// Adds a user of the memory, which has to call <see cref="ReleaseMemory" />.
+	/// </summary>
+	/// <returns><c>true</c> if added, <c>false</c> if the memory is already freed.</returns>
+	private bool TryAddMemoryUser()
+	{
+		int memoryUsers = Volatile.Read(ref _memoryUsers);
+
+		while (memoryUsers != 0)
+		{
+			int previousMemoryUsers = Interlocked.CompareExchange(ref _memoryUsers, memoryUsers + 1, memoryUsers);
+			if (previousMemoryUsers == memoryUsers)
+				return true;
+
+			memoryUsers = previousMemoryUsers;
+		}
+
+		return false;
 	}
 
     /// <summary>
@@ -620,6 +651,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPacket(ref Native.NdisApi.ETH_REQUEST ethRequest)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		var buffer = (Native.NdisApi.INTERMEDIATE_BUFFER*)ethRequest.EthPacket.Buffer;
 		return buffer->m_dwDeviceFlags == Native.NdisApi.PACKET_FLAG.PACKET_FLAG_ON_SEND ? SendPacketToAdapter(ref ethRequest) : SendPacketToMstcp(ref ethRequest);
 	}
@@ -689,6 +722,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPacketsUnsorted(IntPtr[] buffers, uint dwPacketsNum, out uint pdwPacketsSuccess)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		ArrayPool<IntPtr> arrayPool = _arrayPool;
 
 		IntPtr[] mstcpBuffers = arrayPool.Rent((int)dwPacketsNum);
@@ -758,6 +793,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
 	public bool SendPackets(Native.NdisApi.ETH_M_REQUEST* ethMRequest, Native.NdisApi.NDISRD_ETH_Packet[] packets = null)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		Span<Native.NdisApi.NDISRD_ETH_Packet> packetsToSend = packets == null
 			? ethMRequest->EthPackets.Slice(0, (int)ethMRequest->dwPacketsSuccess)
 			: packets.AsSpan();
@@ -1121,6 +1158,8 @@ public unsafe class NdisApi : IDisposable
 		if (filters == null)
 			throw new ArgumentNullException(nameof(filters));
 
+		using MemoryUser memoryUser = UseMemory();
+
 		Native.NdisApi.STATIC_FILTER_TABLE* filterTable = CreateStaticFilterTable((uint)filters.Length);
 
 		try
@@ -1178,6 +1217,8 @@ public unsafe class NdisApi : IDisposable
 
 		if (tableSize <= 0)
 			return tableSize == 0;
+
+		using MemoryUser memoryUser = UseMemory();
 
 		Native.NdisApi.STATIC_FILTER_TABLE* filterTable = CreateStaticFilterTable((uint)tableSize);
 
@@ -1512,6 +1553,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.ETH_REQUEST" />.</returns>
 	public Native.NdisApi.ETH_REQUEST* CreateEthRequest()
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		var ethRequest = (Native.NdisApi.ETH_REQUEST*)_pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.ETH_REQUEST.Size);
 		ethRequest->EthPacket.Buffer = _pinnedManagedArrayAllocator.AllocateArray(IntermediateBufferSize);
 		return ethRequest;
@@ -1525,6 +1568,8 @@ public unsafe class NdisApi : IDisposable
 	/// <remarks>The adapter handle still needs to be set.</remarks>
 	public Native.NdisApi.ETH_M_REQUEST* CreateEthMRequest(uint packetCount)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.ETH_M_REQUEST.SizeOfHeader + (int)(packetCount * Native.NdisApi.NDISRD_ETH_Packet.Size));
 
 		var ethMRequest = (Native.NdisApi.ETH_M_REQUEST*)pinnedPtr;
@@ -1566,6 +1611,8 @@ public unsafe class NdisApi : IDisposable
 		if (data == null)
 			throw new ArgumentNullException(nameof(data));
 
+		using MemoryUser memoryUser = UseMemory();
+
 		// Allocate at least the whole structure, so it can be copied by value and reused for up to its capacity.
 		int size = Math.Max(sizeof(Native.NdisApi.PACKET_OID_DATA), Native.NdisApi.PACKET_OID_DATA.SizeOfHeader + data.Length);
 		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(size);
@@ -1585,6 +1632,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.STATIC_FILTER_TABLE" />.</returns>
 	public Native.NdisApi.STATIC_FILTER_TABLE* CreateStaticFilterTable(uint filterCount)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		IntPtr pinnedPtr = _pinnedManagedArrayAllocator.AllocateArray(Native.NdisApi.STATIC_FILTER_TABLE.SizeOfHeader + (int)(filterCount * Native.NdisApi.STATIC_FILTER.Size));
 
 		var staticFilterTable = (Native.NdisApi.STATIC_FILTER_TABLE*)pinnedPtr;
@@ -1613,6 +1662,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.ETH_REQUEST" />.</returns>
 	public Native.NdisApi.ETH_REQUEST* CloneObject(Native.NdisApi.ETH_REQUEST* source)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		Native.NdisApi.ETH_REQUEST* destination = CreateEthRequest();
 		CloneObject(source, destination);
 
@@ -1638,6 +1689,8 @@ public unsafe class NdisApi : IDisposable
 	/// <returns><see cref="Native.NdisApi.ETH_M_REQUEST" />.</returns>
 	public Native.NdisApi.ETH_M_REQUEST* CloneObject(Native.NdisApi.ETH_M_REQUEST* source)
 	{
+		using MemoryUser memoryUser = UseMemory();
+
 		Native.NdisApi.ETH_M_REQUEST* destination = CreateEthMRequest(source->dwPacketsNumber);
 		CloneObject(source, destination);
 
@@ -1686,6 +1739,12 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="request">The request.</param>
 	public void DisposeObject(Native.NdisApi.ETH_REQUEST* request)
 	{
+		// The request itself is read below, which isn't possible anymore if all memory is already freed.
+		if (!TryAddMemoryUser())
+			return;
+
+		using var memoryUser = new MemoryUser(this);
+
 		_pinnedManagedArrayAllocator.FreeArray(request->EthPacket.Buffer);
 		_pinnedManagedArrayAllocator.FreeArray((IntPtr)request);
 	}
@@ -1696,6 +1755,12 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="request">The request.</param>
 	public void DisposeObject(Native.NdisApi.ETH_M_REQUEST* request)
 	{
+		// The request itself is read below, which isn't possible anymore if all memory is already freed.
+		if (!TryAddMemoryUser())
+			return;
+
+		using var memoryUser = new MemoryUser(this);
+
 		Span<Native.NdisApi.NDISRD_ETH_Packet> packets = request->EthPackets;
 
 		for (int i = 0; i < packets.Length; i++)
@@ -1771,5 +1836,28 @@ public unsafe class NdisApi : IDisposable
 	{
 		string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ndisapi.dll");
 		return File.Exists(path);
+	}
+
+	/// <summary>
+	/// A user of the memory of an instance, see <see cref="UseMemory" />.
+	/// </summary>
+	private readonly struct MemoryUser : IDisposable
+	{
+		private readonly NdisApi _ndisApi;
+
+		/// <summary>
+		/// Initializes a new instance of the <see cref="MemoryUser" /> struct.
+		/// </summary>
+		/// <param name="ndisApi">The instance, to which the user is already added.</param>
+		public MemoryUser(NdisApi ndisApi)
+		{
+			_ndisApi = ndisApi;
+		}
+
+		/// <inheritdoc />
+		public void Dispose()
+		{
+			_ndisApi.ReleaseMemory();
+		}
 	}
 }

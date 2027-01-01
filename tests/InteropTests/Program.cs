@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -364,6 +365,98 @@ Run("dispose while the handle before reopening is in use", api =>
     Assert(!NativeStub.IsAllocated(section), "The section was not freed.");
 });
 
+Run("dispose while getting the filters", api =>
+{
+    api.SetPacketFilterTable([Filter(1), Filter(2), Filter(3)]);
+    STATIC_FILTER[] filters = null;
+    AssertMemoryIsKept(api, () => Assert(api.GetPacketFilters(out filters), "Getting the filters failed."));
+    Assert(filters.Select(x => x.m_ulUniqueFilterId).SequenceEqual([1ul, 2ul, 3ul]), "The filters changed.");
+});
+
+Run("dispose while getting the filters and resetting their stats", api =>
+{
+    api.SetPacketFilterTable([Filter(1), Filter(2)]);
+    STATIC_FILTER[] filters = null;
+    AssertMemoryIsKept(api, () => Assert(api.GetPacketFiltersResetStats(out filters), "Getting the filters failed."));
+    Assert(filters.Select(x => x.m_ulUniqueFilterId).SequenceEqual([1ul, 2ul]), "The filters changed.");
+});
+
+Run("dispose while setting the filters", api =>
+    AssertMemoryIsKept(api, () => Assert(api.SetPacketFilterTable([Filter(1), Filter(2)]), "Setting the table failed.")));
+
+Run("dispose while sending more packets than one batch", api =>
+{
+    IntPtr request;
+    unsafe
+    {
+        ETH_M_REQUEST* packets = api.CreateEthMRequest(300);
+        packets->dwPacketsSuccess = 300;
+        request = (IntPtr)packets;
+    }
+
+    // The next batch is prepared after the first native call, but can't be sent anymore.
+    AssertMemoryIsKept(api, () => AssertThrows<ObjectDisposedException>(() =>
+    {
+        unsafe
+        {
+            api.SendPackets((ETH_M_REQUEST*)request);
+        }
+    }));
+    AssertEqual(256, NativeStub.MstcpPackets(), "Packets to MSTCP");
+});
+
+Run("dispose while sending a packet", api =>
+{
+    ETH_REQUEST request;
+    unsafe
+    {
+        request = *api.CreateEthRequest();
+    }
+    AssertMemoryIsKept(api, () => Assert(api.SendPacket(ref request), "Sending failed."));
+});
+
+Run("dispose while sending unsorted packets", api =>
+{
+    IntPtr buffer;
+    unsafe
+    {
+        INTERMEDIATE_BUFFER* packet = api.CreateIntermediateBuffer();
+        packet->m_dwDeviceFlags = PACKET_FLAG.PACKET_FLAG_ON_SEND;
+        buffer = (IntPtr)packet;
+    }
+    AssertMemoryIsKept(api, () => Assert(api.SendPacketsUnsorted([buffer], 1, out _), "Sending failed."));
+});
+
+Run("freed memory after dispose", api =>
+{
+    unsafe
+    {
+        ETH_REQUEST* single = api.CreateEthRequest();
+        ETH_M_REQUEST* multiple = api.CreateEthMRequest(2);
+        multiple->dwPacketsSuccess = 2;
+        Assert(api.SendPackets(multiple), "Sending failed.");
+
+        // The arrays stand in for memory that is used for something else once it's freed.
+        IntPtr[] pointers = [(IntPtr)single, (IntPtr)multiple, NativeStub.LastBuffer()];
+        byte[][] arrays = pointers.Select(api.GetPinnedArray).ToArray();
+        NDISRD_ETH_Packet[] packets = multiple->EthPackets.ToArray();
+        api.Dispose();
+        foreach (byte[] array in arrays)
+            array.AsSpan().Fill(0xFF);
+
+        // Keeps the addresses valid, as these methods get pointers to the arrays.
+        fixed (byte* singlePointer = arrays[0], multiplePointer = arrays[1])
+        {
+            api.DisposeObject((ETH_REQUEST*)singlePointer);
+            api.DisposeObject((ETH_M_REQUEST*)multiplePointer);
+            IntPtr multipleAddress = (IntPtr)multiplePointer;
+            AssertThrows<ObjectDisposedException>(() => api.SendPackets((ETH_M_REQUEST*)multipleAddress, packets));
+        }
+
+        Assert(arrays.All(array => array.All(x => x == 0xFF)), "Freed memory was changed.");
+    }
+});
+
 Run("reopen after dispose", api =>
 {
     api.Reopen();
@@ -567,6 +660,40 @@ static unsafe void AssertFastIoIsRejected(NdisApi api)
     AssertThrows<ObjectDisposedException>(() => api.AddSecondaryFastIo((FAST_IO_SECTION*)section, (uint)FAST_IO_SECTION.SizeOfHeader));
 }
 
+// Disposes during the native call of the action and checks that the buffer of that call isn't freed before the action is done.
+static void AssertMemoryIsKept(NdisApi api, Action action)
+{
+    IntPtr buffer = IntPtr.Zero;
+    bool? isKept = null;
+    RunDuringNativeCall(action, () =>
+    {
+        buffer = NativeStub.LastBuffer();
+        Assert(IsPinned(api, buffer), "The buffer doesn't belong to the instance.");
+
+        // The native handle closes as soon as the call returns. This runs after the action that the instance added itself.
+        Action checkMemory = () => isKept = IsPinned(api, buffer);
+        typeof(SafeFilterDriverHandle).GetMethod("RunAfterRelease", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(api.Handle, [checkMemory]);
+        api.Dispose();
+        Assert(isKept == null, "The handle was closed during the call.");
+    }, true);
+
+    Assert(isKept == true, "The memory was freed while it was still in use.");
+    Assert(!IsPinned(api, buffer), "The memory was not freed.");
+    AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+}
+
+static bool IsPinned(NdisApi api, IntPtr pointer)
+{
+    try
+    {
+        return api.GetPinnedArray(pointer) != null;
+    }
+    catch (KeyNotFoundException)
+    {
+        return false;
+    }
+}
+
 // Pauses the first action inside its native call and starts the second action meanwhile.
 static void RunDuringNativeCall(Action first, Action second, bool secondMustFinish = false)
 {
@@ -670,6 +797,9 @@ internal static class NativeStub
 
     [DllImport("ndisapi.dll", EntryPoint = "TestPause")]
     internal static extern void Pause(SafeWaitHandle paused, SafeWaitHandle resume);
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestLastBuffer")]
+    internal static extern IntPtr LastBuffer();
 
     [DllImport("ndisapi.dll", EntryPoint = "TestOpenHandles")]
     internal static extern int OpenHandles();

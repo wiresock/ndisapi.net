@@ -47,6 +47,7 @@ int open_handles = 0;
 int sends = 0;
 int failing_send = -1;
 HANDLE paused = nullptr, resume = nullptr;
+const void* last_buffer = nullptr;
 bool freed_registered_section = false;
 const char ansi_name[] = "Ethernet \xE4";
 
@@ -85,9 +86,10 @@ BOOL set_event(const char* name, HANDLE event)
     return TRUE;
 }
 
-// Blocks the next call once TestPause is set, until the test resumes it.
-void pause()
+// Blocks the next call once TestPause is set, until the test resumes it. Keeps the buffer of the call for the test.
+void pause(const void* buffer = nullptr)
 {
+    last_buffer = buffer;
     if (!paused)
         return;
     HANDLE event = paused;
@@ -157,6 +159,7 @@ EXPORT(BOOL) TestFreedRegisteredSection() { return freed_registered_section; }
 
 EXPORT(void) TestFailSend(int index) { failing_send = index; }
 EXPORT(void) TestPause(HANDLE paused_event, HANDLE resume_event) { resume = resume_event; paused = paused_event; }
+EXPORT(const void*) TestLastBuffer() { return last_buffer; }
 EXPORT(int) TestOpenHandles() { return open_handles; }
 EXPORT(BOOL) TestIsAllocated(void* section) { return is_allocated(section); }
 
@@ -186,6 +189,7 @@ EXPORT(DWORD) GetDriverVersion(HANDLE)
 
 EXPORT(BOOL) SetPacketFilterTable(HANDLE, const STATIC_FILTER_TABLE* table)
 {
+    pause(table);
     filters.assign(table->filters, table->filters + table->size);
     return TRUE;
 }
@@ -198,6 +202,7 @@ EXPORT(BOOL) GetPacketFilterTableSize(HANDLE, DWORD* size)
 
 EXPORT(BOOL) GetPacketFilterTable(HANDLE, STATIC_FILTER_TABLE* table)
 {
+    pause(table);
     if (table->size < filters.size())
     {
         SetLastError(ERROR_GEN_FAILURE);
@@ -257,10 +262,17 @@ EXPORT(BOOL) NdisrdRequest(HANDLE, PACKET_OID_DATA* request, BOOL set)
 }
 
 EXPORT(BOOL) SendPacketsToAdapter(HANDLE, const ETH_M_REQUEST* request) { return send(to_adapter, request); }
-EXPORT(BOOL) SendPacketsToMstcp(HANDLE, const ETH_M_REQUEST* request) { return send(to_mstcp, request); }
+EXPORT(BOOL) SendPacketsToMstcp(HANDLE, const ETH_M_REQUEST* request) { pause(request); return send(to_mstcp, request); }
 
-EXPORT(BOOL) SendPacketsToAdaptersUnsorted(HANDLE, void**, DWORD number, DWORD* success)
+EXPORT(BOOL) SendPacketToMstcp(HANDLE, void* const* request)
 {
+    pause(request[1]);
+    return TRUE;
+}
+
+EXPORT(BOOL) SendPacketsToAdaptersUnsorted(HANDLE, void** packets, DWORD number, DWORD* success)
+{
+    pause(packets[0]);
     *success = number;
     return send_result();
 }
