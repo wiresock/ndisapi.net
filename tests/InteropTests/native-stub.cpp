@@ -38,6 +38,7 @@ std::vector<STATIC_FILTER> filters;
 std::vector<void*> to_adapter, to_mstcp;
 std::vector<void*> sections;
 std::map<void*, DWORD> section_sizes;
+std::map<const char*, HANDLE> events;
 int largest_batch = 0;
 int failing_section = -1;
 int open_handles = 0;
@@ -70,6 +71,15 @@ BOOL register_section(void* section, DWORD size)
     }
     sections.push_back(section);
     section_sizes[section] = size;
+    return TRUE;
+}
+
+BOOL set_event(const char* name, HANDLE event)
+{
+    if (event)
+        events[name] = event;
+    else
+        events.erase(name);
     return TRUE;
 }
 
@@ -110,6 +120,7 @@ EXPORT(void) TestReset()
     to_mstcp.clear();
     sections.clear();
     section_sizes.clear();
+    events.clear();
     largest_batch = 0;
     failing_section = -1;
     open_handles = 0;
@@ -136,6 +147,7 @@ EXPORT(int) TestAdapterPackets() { return static_cast<int>(to_adapter.size()); }
 EXPORT(int) TestMstcpPackets() { return static_cast<int>(to_mstcp.size()); }
 EXPORT(int) TestLargestBatch() { return largest_batch; }
 EXPORT(int) TestSections() { return static_cast<int>(sections.size()); }
+EXPORT(int) TestEvents() { return static_cast<int>(events.size()); }
 EXPORT(void) TestFailSection(int index) { failing_section = index; }
 EXPORT(BOOL) TestFreedRegisteredSection() { return freed_registered_section; }
 
@@ -159,6 +171,7 @@ EXPORT(void) CloseFilterDriver(HANDLE)
         if (!is_allocated(sections[i]))
             freed_registered_section = true;
     sections.clear();
+    events.clear();
 }
 
 EXPORT(DWORD) GetDriverVersion(HANDLE)
@@ -252,6 +265,12 @@ EXPORT(BOOL) AddSecondaryFastIo(HANDLE, void* section, DWORD size)
     pause();
     return register_section(section, size);
 }
+
+const char packet_event[] = "packet", wan_event[] = "WAN", adapter_list_event[] = "adapter list", hw_filter_event[] = "hardware filter";
+EXPORT(BOOL) SetPacketEvent(HANDLE, HANDLE, HANDLE event) { return set_event(packet_event, event); }
+EXPORT(BOOL) SetWANEvent(HANDLE, HANDLE event) { return set_event(wan_event, event); }
+EXPORT(BOOL) SetAdapterListChangeEvent(HANDLE, HANDLE event) { return set_event(adapter_list_event, event); }
+EXPORT(BOOL) SetHwPacketFilterEvent(HANDLE, HANDLE, HANDLE event) { return set_event(hw_filter_event, event); }
 
 // ndisapi.dll returns names in the ANSI code page, which differs between systems.
 EXPORT(BOOL) ConvertWindows2000AdapterName(const char*, char* name, DWORD size)

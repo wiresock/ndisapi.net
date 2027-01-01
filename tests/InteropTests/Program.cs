@@ -293,6 +293,34 @@ foreach (bool closeHandle in new[] { false, true })
     });
 }
 
+foreach (bool closeHandle in new[] { false, true })
+{
+    Run($"events after closing the {(closeHandle ? "handle" : "driver")} during a native call", api =>
+    {
+        using var waitHandle = new ManualResetEvent(false);
+        NetworkAdapter adapter = Adapter(api);
+        RunDuringNativeCall(() => api.GetNativeVersion(), () =>
+        {
+            if (closeHandle)
+                api.Handle.Close();
+            else
+                api.Close();
+            AssertEqual(1, NativeStub.OpenHandles(), "Open handles during the call");
+            AssertEqual("", AcceptedEvents(api, adapter, waitHandle), "Accepted events during the call");
+            AssertEqual(0, NativeStub.Events(), "Registered events during the call");
+            Assert(api.ResetPacketEvent(adapter) && api.ResetHwPacketFilterEvent(adapter), "Resetting the events during the call failed.");
+        }, true);
+        AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+        AssertEqual("", AcceptedEvents(api, adapter, waitHandle), "Accepted events after the call");
+
+        api.Reopen();
+        AssertEqual(7, AcceptedEvents(api, adapter, waitHandle).Split(", ").Length, "Accepted events after reopening");
+        AssertEqual(4, NativeStub.Events(), "Registered events after reopening");
+        Assert(api.ResetPacketEvent(adapter) && api.ResetHwPacketFilterEvent(adapter), "Resetting the events failed.");
+        AssertEqual(2, NativeStub.Events(), "Registered events after resetting");
+    });
+}
+
 Run("dispose while the handle is in use", api =>
 {
     IntPtr section, secondarySection, pinned;
@@ -408,7 +436,7 @@ Run("created fast i/o section is zeroed", api =>
 
 Run("ANSI friendly name", _ =>
 {
-    var adapter = new NetworkAdapter(IntPtr.Zero, Encoding.ASCII.GetBytes("\\DEVICE\\{0}\0"), NDIS_MEDIUM.NdisMedium802_3, new byte[6], 1500);
+    NetworkAdapter adapter = Adapter();
     char[] expected = new char[64];
     NativeStub.FriendlyName(expected, expected.Length);
     AssertEqual(new string(expected).TrimEnd('\0'), adapter.FriendlyName, "The name");
@@ -428,6 +456,38 @@ static STATIC_FILTER Filter(ulong id)
     filter.m_NetworkFilter.m_dwUnionSelector = FILTER_SELECT_FLAGS.IPV4;
     filter.m_NetworkFilter.m_IPv4.m_DestAddress.m_IpSubnet = new IP_SUBNET_V4(new IPAddress([10, 0, 0, (byte)id]), IPAddress.Broadcast);
     return filter;
+}
+
+static NetworkAdapter Adapter(NdisApi api = null) =>
+    new(IntPtr.Zero, Encoding.ASCII.GetBytes("\\DEVICE\\{0}\0"), NDIS_MEDIUM.NdisMedium802_3, new byte[6], 1500, api);
+
+// Calls each public method that registers an event and returns the names of those that don't report a closed driver.
+static string AcceptedEvents(NdisApi api, NetworkAdapter adapter, WaitHandle waitHandle)
+{
+    SafeWaitHandle safeWaitHandle = waitHandle.SafeWaitHandle;
+    var methods = new Dictionary<string, Func<bool>>
+    {
+        ["SetPacketEvent(WaitHandle)"] = () => api.SetPacketEvent(adapter, waitHandle),
+        ["SetPacketEvent(SafeWaitHandle)"] = () => api.SetPacketEvent(adapter, safeWaitHandle),
+        ["SetPacketEvent(IntPtr)"] = () => api.SetPacketEvent(adapter, safeWaitHandle.DangerousGetHandle()),
+        ["NetworkAdapter.SetPacketEvent"] = () => adapter.SetPacketEvent(waitHandle),
+        ["SetWanEvent"] = () => api.SetWanEvent(safeWaitHandle),
+        ["SetAdapterListChangeEvent"] = () => api.SetAdapterListChangeEvent(safeWaitHandle),
+        ["SetHwPacketFilterEvent"] = () => api.SetHwPacketFilterEvent(adapter, safeWaitHandle)
+    };
+
+    var accepted = new List<string>();
+    foreach ((string name, Func<bool> method) in methods)
+    {
+        try
+        {
+            Assert(method(), $"{name} failed.");
+            accepted.Add(name);
+        }
+        catch (ObjectDisposedException)
+        { }
+    }
+    return string.Join(", ", accepted);
 }
 
 // Checks each public method that registers sections.
@@ -521,6 +581,9 @@ internal static class NativeStub
 
     [DllImport("ndisapi.dll", EntryPoint = "TestSections")]
     internal static extern int Sections();
+
+    [DllImport("ndisapi.dll", EntryPoint = "TestEvents")]
+    internal static extern int Events();
 
     [DllImport("ndisapi.dll", EntryPoint = "TestFailSection")]
     internal static extern void FailSection(int index);

@@ -36,7 +36,7 @@ public unsafe class NdisApi : IDisposable
 	private readonly Native.NdisApi.ETH_M_REQUEST* _ethPacketsToMstcp;
 	private readonly List<IntPtr> _fastIOSectionMemory = new();
 
-	// Held while the handle or the fast i/o sections change. This can wait for the driver, so never take it in ReleaseMemory: that runs on
+	// Held while the handle, the fast i/o sections or the events change. This can wait for the driver, so never take it in ReleaseMemory: that runs on
 	// whichever thread stops using the handle last.
 	private readonly object _lifecycleLock = new();
 	private readonly object _lock = new();
@@ -479,9 +479,10 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="networkAdapter">The network adapter.</param>
 	/// <param name="waitHandle">The wait handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetPacketEvent(NetworkAdapter networkAdapter, WaitHandle waitHandle)
 	{
-		return Native.NdisApi.SetPacketEvent(Handle, networkAdapter.Handle, waitHandle?.SafeWaitHandle);
+		return SetPacketEvent(networkAdapter, waitHandle?.SafeWaitHandle);
 	}
 
 	/// <summary>
@@ -491,9 +492,14 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="networkAdapter">The network adapter.</param>
 	/// <param name="safeWaitHandle">The safe wait handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetPacketEvent(NetworkAdapter networkAdapter, SafeWaitHandle safeWaitHandle)
 	{
-		return Native.NdisApi.SetPacketEvent(Handle, networkAdapter.Handle, safeWaitHandle);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.SetPacketEvent(Handle, networkAdapter.Handle, safeWaitHandle);
+		}
 	}
 
 	/// <summary>
@@ -503,9 +509,14 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="networkAdapter">The network adapter.</param>
 	/// <param name="handle">The handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetPacketEvent(NetworkAdapter networkAdapter, IntPtr handle)
 	{
-		return Native.NdisApi.SetPacketEvent(Handle, networkAdapter.Handle, handle);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.SetPacketEvent(Handle, networkAdapter.Handle, handle);
+		}
 	}
 
 	/// <summary>
@@ -523,9 +534,14 @@ public unsafe class NdisApi : IDisposable
 	/// </summary>
 	/// <param name="safeWaitHandle">The safe wait handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetWanEvent(SafeWaitHandle safeWaitHandle)
 	{
-		return Native.NdisApi.SetWANEvent(Handle, safeWaitHandle);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.SetWANEvent(Handle, safeWaitHandle);
+		}
 	}
 
 	/// <summary>
@@ -533,9 +549,14 @@ public unsafe class NdisApi : IDisposable
 	/// </summary>
 	/// <param name="safeWaitHandle">The safe wait handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetAdapterListChangeEvent(SafeWaitHandle safeWaitHandle)
 	{
-		return Native.NdisApi.SetAdapterListChangeEvent(Handle, safeWaitHandle);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.SetAdapterListChangeEvent(Handle, safeWaitHandle);
+		}
 	}
 
 	/// <summary>
@@ -994,16 +1015,16 @@ public unsafe class NdisApi : IDisposable
 	}
 
 	/// <summary>
-	/// Throws if fast i/o sections can't be registered anymore. Call this with <see cref="_lifecycleLock" /> held.
+	/// Throws if fast i/o sections and events can't be registered anymore. Call this with <see cref="_lifecycleLock" /> held.
 	/// </summary>
-	/// <remarks>If another thread still uses a closed handle, the driver accepts new sections but drops these once that thread is done.</remarks>
+	/// <remarks>If another thread still uses a closed handle, the driver still accepts these but drops them once that thread is done.</remarks>
 	private void ThrowIfClosed()
 	{
 		if (_isDisposed)
 			throw new ObjectDisposedException(nameof(NdisApi));
 
 		if (Handle.IsClosing)
-			throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it before using fast i/o.");
+			throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it first.");
 	}
 
 	/// <summary>
@@ -1045,9 +1066,14 @@ public unsafe class NdisApi : IDisposable
 	/// <param name="networkAdapter">The network adapter.</param>
 	/// <param name="safeWaitHandle">The safe wait handle.</param>
 	/// <returns><c>true</c> if successful, <c>false</c> otherwise.</returns>
+	/// <exception cref="ObjectDisposedException">This instance is disposed or the filter driver is closed.</exception>
 	public bool SetHwPacketFilterEvent(NetworkAdapter networkAdapter, SafeWaitHandle safeWaitHandle)
 	{
-		return Native.NdisApi.SetHwPacketFilterEvent(Handle, networkAdapter.Handle, safeWaitHandle);
+		lock (_lifecycleLock)
+		{
+			ThrowIfClosed();
+			return Native.NdisApi.SetHwPacketFilterEvent(Handle, networkAdapter.Handle, safeWaitHandle);
+		}
 	}
 
 	/// <summary>
