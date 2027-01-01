@@ -144,8 +144,16 @@ public static unsafe partial class NdisApi
     [DllImport(DllName, SetLastError = true)]
     public static extern bool SetAdapterListChangeEvent(SafeFilterDriverHandle hOpen, SafeWaitHandle hWin32Event);
 
-    [DllImport(DllName, SetLastError = true)]
-    public static extern bool NdisrdRequest(SafeFilterDriverHandle hOpen, ref PACKET_OID_DATA oidData, bool set);
+    /// <exception cref="ArgumentException">The length is larger than <see cref="PACKET_OID_DATA.DataCapacity" />, use the pointer overload instead.</exception>
+    public static bool NdisrdRequest(SafeFilterDriverHandle hOpen, ref PACKET_OID_DATA oidData, bool set)
+    {
+        // The native side reads and writes this many bytes.
+        if (oidData.Length > PACKET_OID_DATA.DataCapacity)
+            throw new ArgumentException($"The length can't be larger than {PACKET_OID_DATA.DataCapacity} bytes, use {nameof(NdisApiDotNet.NdisApi.CreatePacketOidData)} and pass the pointer instead.", nameof(oidData));
+
+        fixed (PACKET_OID_DATA* oidDataPointer = &oidData)
+            return NdisrdRequest(hOpen, oidDataPointer, set);
+    }
 
     [DllImport(DllName, SetLastError = true)]
     public static extern bool NdisrdRequest(SafeFilterDriverHandle hOpen, PACKET_OID_DATA* oidData, bool set);

@@ -434,6 +434,72 @@ Run("created fast i/o section is zeroed", api =>
     }
 });
 
+Run("OID data of a local variable", api =>
+{
+    var guarded = new GuardedOidData { Before = ulong.MaxValue, After = ulong.MaxValue };
+
+    guarded.Request.SetData(0x0807060504030201ul);
+    Assert(api.NdisrdRequest(ref guarded.Request, true), "Setting failed.");
+    byte[] native = new byte[1000];
+    AssertEqual(8, NativeStub.OidData(native), "The native length");
+    Assert(native.AsSpan(0, 8).SequenceEqual(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), "The native data changed.");
+
+    guarded.Request.SetData(new byte[PACKET_OID_DATA.DataCapacity]);
+    Assert(api.NdisrdRequest(ref guarded.Request, false), "Querying failed.");
+    Assert(guarded.Request.GetData().All(x => x == 0xAB), "The reply was not returned.");
+
+    AssertThrows<ArgumentException>(() => new PACKET_OID_DATA().SetData(new byte[PACKET_OID_DATA.DataCapacity + 1]));
+    AssertThrows<ArgumentException>(() =>
+    {
+        var request = new PACKET_OID_DATA { Length = PACKET_OID_DATA.DataCapacity + 1 };
+        api.NdisrdRequest(ref request, false);
+    });
+    AssertThrows<ArgumentException>(() =>
+    {
+        var request = new PACKET_OID_DATA { Length = PACKET_OID_DATA.DataCapacity + 1 };
+        NdisrdRequest(api.Handle, ref request, false);
+    });
+
+    Assert(guarded.Before == ulong.MaxValue && guarded.After == ulong.MaxValue, "Neighbouring memory was overwritten.");
+});
+
+Run("allocated OID data", api =>
+{
+    AssertEqual(IntPtr.Size + 8, PACKET_OID_DATA.SizeOfHeader, "The size of the header");
+    byte[] data = Enumerable.Range(0, 1000).Select(x => (byte)x).ToArray();
+    unsafe
+    {
+        PACKET_OID_DATA* request = api.CreatePacketOidData(5, data);
+        AssertEqual(5u, request->Oid, "The OID");
+        Assert(api.NdisrdRequest(request, true), "Setting failed.");
+        byte[] native = new byte[1000];
+        AssertEqual(1000, NativeStub.OidData(native), "The native length");
+        Assert(native.AsSpan().SequenceEqual(data), "The native data changed.");
+        Assert(api.NdisrdRequest(request, false) && request->GetData().All(x => x == 0xAB), "The reply was not returned.");
+        api.DisposeObject(request);
+    }
+});
+
+Run("reuse a short OID data allocation", api =>
+{
+    unsafe
+    {
+        PACKET_OID_DATA* request = api.CreatePacketOidData(5, new byte[4]);
+        AssertEqual(4u, request->Length, "The length");
+        Assert(api.GetPinnedArray((IntPtr)request).Length >= sizeof(PACKET_OID_DATA), "The allocation is smaller than the structure.");
+
+        byte[] data = Enumerable.Range(0, PACKET_OID_DATA.DataCapacity).Select(x => (byte)x).ToArray();
+        request->SetData(data);
+        Assert(api.NdisrdRequest(request, true), "Setting failed.");
+        byte[] native = new byte[1000];
+        AssertEqual(data.Length, NativeStub.OidData(native), "The native length");
+
+        PACKET_OID_DATA copy = *request;
+        Assert(copy.GetData().SequenceEqual(data), "The copy changed.");
+        api.DisposeObject(request);
+    }
+});
+
 Run("ANSI friendly name", _ =>
 {
     NetworkAdapter adapter = Adapter();
@@ -550,8 +616,19 @@ static void Assert(bool condition, string message)
         throw new Exception(message);
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct GuardedOidData
+{
+    public ulong Before;
+    public PACKET_OID_DATA Request;
+    public ulong After;
+}
+
 internal static class NativeStub
 {
+    [DllImport("ndisapi.dll", EntryPoint = "TestOidData")]
+    internal static extern int OidData([Out] byte[] data);
+
     [DllImport("ndisapi.dll", EntryPoint = "TestReset")]
     internal static extern void Reset();
 

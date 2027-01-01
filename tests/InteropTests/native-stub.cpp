@@ -31,10 +31,12 @@ struct STATIC_FILTER
     ULONGLONG reserved[4];
 };
 struct STATIC_FILTER_TABLE { DWORD size; DWORD padding; STATIC_FILTER filters[1]; };
+struct PACKET_OID_DATA { HANDLE adapter; DWORD oid; DWORD length; BYTE data[1]; };
 struct ETH_M_REQUEST { HANDLE adapter; unsigned number; unsigned success; void* packets[1]; };
 #pragma pack(pop)
 
 std::vector<STATIC_FILTER> filters;
+std::vector<BYTE> oid_data;
 std::vector<void*> to_adapter, to_mstcp;
 std::vector<void*> sections;
 std::map<void*, DWORD> section_sizes;
@@ -116,6 +118,7 @@ BOOL send(std::vector<void*>& target, const ETH_M_REQUEST* request)
 EXPORT(void) TestReset()
 {
     filters.clear();
+    oid_data.clear();
     to_adapter.clear();
     to_mstcp.clear();
     sections.clear();
@@ -143,6 +146,7 @@ EXPORT(int) TestLayout(int index)
 EXPORT(ULONGLONG) TestFilterId(int index) { return filters[index].unique_filter_id; }
 EXPORT(DWORD) TestFilterDestination(int index) { return filters[index].network.ipv4.destination.first; }
 EXPORT(DWORD) TestFilterIcmp(int index) { DWORD value; std::memcpy(&value, filters[index].transport.icmp.type, 4); return value; }
+EXPORT(int) TestOidData(BYTE* data) { std::memcpy(data, oid_data.data(), oid_data.size()); return static_cast<int>(oid_data.size()); }
 EXPORT(int) TestAdapterPackets() { return static_cast<int>(to_adapter.size()); }
 EXPORT(int) TestMstcpPackets() { return static_cast<int>(to_mstcp.size()); }
 EXPORT(int) TestLargestBatch() { return largest_batch; }
@@ -240,6 +244,16 @@ EXPORT(BOOL) DeleteStaticFilterById(HANDLE, ULARGE_INTEGER id)
     }
     SetLastError(ERROR_NOT_FOUND);
     return FALSE;
+}
+
+// A query fills the whole offered length, as a driver is allowed to.
+EXPORT(BOOL) NdisrdRequest(HANDLE, PACKET_OID_DATA* request, BOOL set)
+{
+    if (set)
+        oid_data.assign(request->data, request->data + request->length);
+    else
+        std::memset(request->data, 0xAB, request->length);
+    return TRUE;
 }
 
 EXPORT(BOOL) SendPacketsToAdapter(HANDLE, const ETH_M_REQUEST* request) { return send(to_adapter, request); }
