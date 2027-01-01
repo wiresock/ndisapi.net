@@ -275,6 +275,34 @@ foreach (bool closeHandle in new[] { false, true })
         }
         AssertEqual(2, NativeStub.Sections(), "Registered sections");
     });
+
+    Run($"fast i/o after closing the {(closeHandle ? "handle" : "driver")} during a native call", api =>
+    {
+        // The native handle stays open until the call returns.
+        RunDuringNativeCall(() => api.GetNativeVersion(), () =>
+        {
+            if (closeHandle)
+                api.Handle.Close();
+            else
+                api.Close();
+            AssertEqual(1, NativeStub.OpenHandles(), "Open handles during the call");
+            AssertThrows<ObjectDisposedException>(() =>
+            {
+                unsafe
+                {
+                    api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _);
+                }
+            });
+            AssertEqual(0, NativeStub.Sections(), "Registered sections during the call");
+        }, true);
+        AssertEqual(0, NativeStub.OpenHandles(), "Open handles");
+
+        api.Reopen();
+        unsafe
+        {
+            Assert(api.InitializeFastIo(4, out FAST_IO_SECTION* _, out FAST_IO_SECTION* _), "Initializing after reopening failed.");
+        }
+    });
 }
 
 Run("dispose while the handle is in use", api =>

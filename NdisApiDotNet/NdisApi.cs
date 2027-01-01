@@ -923,8 +923,9 @@ public unsafe class NdisApi : IDisposable
 			if (_isDisposed)
 				throw new ObjectDisposedException(nameof(NdisApi));
 
-			// Checked before returning the current sections, as the handle can also be closed directly.
-			if (Handle.IsClosed)
+			// The handle can also be closed directly, without detaching the current sections. If another thread still uses it, the driver accepts
+			// new sections but drops these once that thread is done.
+			if (Handle.IsClosing)
 				throw new ObjectDisposedException(nameof(Handle), "The filter driver is closed, reopen it before initializing fast i/o.");
 
 			if (_fastIOSection != null)

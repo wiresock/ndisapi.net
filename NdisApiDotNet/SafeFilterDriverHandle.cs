@@ -18,6 +18,7 @@ namespace NdisApiDotNet;
 public class SafeFilterDriverHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
     private readonly List<Action> _releaseActions = new();
+    private volatile bool _isClosing;
     private bool _isReleased;
 
     /// <summary>
@@ -36,6 +37,12 @@ public class SafeFilterDriverHandle : SafeHandleZeroOrMinusOneIsInvalid
     { }
 
     /// <summary>
+    /// Gets a value indicating whether closing this handle has been requested.
+    /// </summary>
+    /// <remarks>Unlike <see cref="System.Runtime.InteropServices.SafeHandle.IsClosed" />, this is also set while another thread still uses the handle.</remarks>
+    internal bool IsClosing => _isClosing || IsClosed;
+
+    /// <summary>
     /// Runs the action once the native handle has been closed, or immediately if that already happened.
     /// </summary>
     /// <param name="action">The action.</param>
@@ -52,6 +59,14 @@ public class SafeFilterDriverHandle : SafeHandleZeroOrMinusOneIsInvalid
         }
 
         action();
+    }
+
+    /// <inheritdoc />
+    [SecurityCritical]
+    protected override void Dispose(bool disposing)
+    {
+        _isClosing = true;
+        base.Dispose(disposing);
     }
 
     /// <inheritdoc />

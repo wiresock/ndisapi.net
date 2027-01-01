@@ -161,6 +161,12 @@ EXPORT(void) CloseFilterDriver(HANDLE)
     sections.clear();
 }
 
+EXPORT(DWORD) GetDriverVersion(HANDLE)
+{
+    pause();
+    return 0x08043000;
+}
+
 EXPORT(BOOL) SetPacketFilterTable(HANDLE, const STATIC_FILTER_TABLE* table)
 {
     filters.assign(table->filters, table->filters + table->size);
