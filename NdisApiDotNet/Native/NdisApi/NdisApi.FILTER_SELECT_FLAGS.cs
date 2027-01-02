@@ -38,6 +38,11 @@ public static partial class NdisApi
         /// <summary>
         /// TCP/UDP.
         /// </summary>
-        TCPUDP = 0x00000001
+        TCPUDP = 0x00000001,
+
+        /// <summary>
+        /// ICMP.
+        /// </summary>
+        ICMP = 0x00000002
     }
 }

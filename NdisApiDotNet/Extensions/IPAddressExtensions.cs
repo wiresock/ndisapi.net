@@ -8,7 +8,6 @@
 // ----------------------------------------------
 
 using System;
-using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 
@@ -17,14 +16,17 @@ namespace NdisApiDotNet.Extensions;
 internal static class IPAddressExtensions
 {
     /// <summary>
-    /// Converts the specified <see cref="ipAddress" /> an uint32.
+    /// Converts the specified <see cref="ipAddress" /> an uint32 in network byte order, as used by the driver and <see cref="IPAddress(long)" />.
     /// </summary>
     /// <param name="ipAddress">The IP address.</param>
     /// <returns><see cref="uint" />.</returns>
     public static uint ToUInt32(this IPAddress ipAddress)
     {
-        if (ipAddress.AddressFamily == AddressFamily.InterNetwork || ipAddress.IsIPv4MappedToIPv6)
-            return BitConverter.ToUInt32(ipAddress.GetAddressBytes().Reverse().ToArray(), 0);
+        if (ipAddress.IsIPv4MappedToIPv6)
+            ipAddress = ipAddress.MapToIPv4();
+
+        if (ipAddress.AddressFamily == AddressFamily.InterNetwork)
+            return BitConverter.ToUInt32(ipAddress.GetAddressBytes(), 0);
 
         return 0;
     }
